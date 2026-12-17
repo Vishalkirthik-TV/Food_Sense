@@ -13,9 +13,12 @@ import ScanScreen from './src/screens/ScanScreen';
 import HistoryScreen from './src/screens/HistoryScreen';
 import HistoryDetailScreen from './src/screens/HistoryDetailScreen';
 import ProfileScreen from './src/screens/ProfileScreen';
+import CallManufacturerScreen from './src/screens/CallManufacturerScreen';
+import ActiveCallScreen from './src/screens/ActiveCallScreen';
 import { theme } from './src/theme/theme';
 import type {
   HistoryStackParamList,
+  RootStackParamList,
   RootTabParamList,
 } from './src/navigation/types';
 
@@ -34,6 +37,8 @@ function ScanStackScreen() {
 }
 
 const Tab = createBottomTabNavigator<RootTabParamList>();
+
+const RootStack = createNativeStackNavigator<RootStackParamList>();
 
 const HistoryStack = createNativeStackNavigator<HistoryStackParamList>();
 
@@ -108,79 +113,111 @@ function TabBarButton(props: BottomTabBarButtonProps) {
   return <Pressable {...pressableProps} />;
 }
 
+function MainTabs() {
+  return (
+    <Tab.Navigator
+      screenOptions={({ route }) => ({
+        tabBarActiveTintColor: theme.colors.primary,
+        tabBarInactiveTintColor: theme.colors.onSurfaceVariant,
+        tabBarButton: TabBarButton,
+        tabBarStyle: {
+          backgroundColor: theme.colors.surface,
+          borderTopColor: theme.colors.outline,
+          borderTopWidth: 1,
+          elevation: 0,
+          paddingTop: 7,
+          minHeight: 62,
+        },
+        tabBarLabelStyle: {
+          fontSize: 11,
+          fontWeight: '600',
+        },
+        headerStyle: { backgroundColor: theme.colors.surface },
+        headerShadowVisible: false,
+        headerTintColor: theme.colors.onSurface,
+        tabBarIcon: ({ focused, color, size }) => {
+          const icons: Record<
+            keyof RootTabParamList,
+            keyof typeof Ionicons.glyphMap
+          > = {
+            Home: focused ? 'home' : 'home-outline',
+            Scan: focused ? 'camera' : 'camera-outline',
+            History: focused ? 'time' : 'time-outline',
+            Profile: focused ? 'person' : 'person-outline',
+          };
+          return (
+            <Ionicons
+              name={icons[route.name]}
+              size={size}
+              color={color}
+              accessible={false}
+            />
+          );
+        },
+      })}
+    >
+      <Tab.Screen
+        name="Home"
+        component={HomeScreen}
+        options={{ headerShown: false }}
+      />
+      <Tab.Screen
+        name="Scan"
+        component={ScanStackScreen}
+        options={{ headerShown: false, title: 'Scan' }}
+      />
+      <Tab.Screen
+        name="History"
+        component={HistoryStackScreen}
+        options={{ headerShown: false, title: 'History' }}
+      />
+      <Tab.Screen
+        name="Profile"
+        component={ProfileScreen}
+        options={{
+          headerTitle: () => (
+            <NavigationHeaderTitle
+              icon="person-outline"
+              eyebrow="MADE FOR YOU"
+              title="Profile"
+            />
+          ),
+        }}
+      />
+    </Tab.Navigator>
+  );
+}
+
 export default function App() {
   return (
     <NavigationContainer>
-      <Tab.Navigator
-        screenOptions={({ route }) => ({
-          tabBarActiveTintColor: theme.colors.primary,
-          tabBarInactiveTintColor: theme.colors.onSurfaceVariant,
-          tabBarButton: TabBarButton,
-          tabBarStyle: {
-            backgroundColor: theme.colors.surface,
-            borderTopColor: theme.colors.outline,
-            borderTopWidth: 1,
-            elevation: 0,
-            paddingTop: 7,
-            minHeight: 62,
-          },
-          tabBarLabelStyle: {
-            fontSize: 11,
-            fontWeight: '600',
-          },
-          headerStyle: { backgroundColor: theme.colors.surface },
+      <RootStack.Navigator
+        screenOptions={{
+          contentStyle: { backgroundColor: theme.colors.background },
+          headerStyle: { backgroundColor: theme.colors.background },
           headerShadowVisible: false,
           headerTintColor: theme.colors.onSurface,
-          tabBarIcon: ({ focused, color, size }) => {
-            const icons: Record<
-              keyof RootTabParamList,
-              keyof typeof Ionicons.glyphMap
-            > = {
-              Home: focused ? 'home' : 'home-outline',
-              Scan: focused ? 'camera' : 'camera-outline',
-              History: focused ? 'time' : 'time-outline',
-              Profile: focused ? 'person' : 'person-outline',
-            };
-            return (
-              <Ionicons
-                name={icons[route.name]}
-                size={size}
-                color={color}
-                accessible={false}
-              />
-            );
-          },
-        })}
+        }}
       >
-        <Tab.Screen
-          name="Home"
-          component={HomeScreen}
+        <RootStack.Screen
+          name="MainTabs"
+          component={MainTabs}
           options={{ headerShown: false }}
         />
-        <Tab.Screen
-          name="Scan"
-          component={ScanStackScreen}
-          options={{ headerShown: false, title: 'Scan' }}
+        <RootStack.Screen
+          name="CallManufacturer"
+          component={CallManufacturerScreen}
+          options={{ title: 'Call Manufacturer' }}
         />
-        <Tab.Screen
-          name="History"
-          component={HistoryStackScreen}
-          options={{ headerShown: false, title: 'History' }}
-        />
-        <Tab.Screen
-          name="Profile"
-          component={ProfileScreen}
+        <RootStack.Screen
+          name="ActiveCall"
+          component={ActiveCallScreen}
           options={{
-            headerTitle: () => (
-              <NavigationHeaderTitle
-                icon="person-outline"
-                eyebrow="MADE FOR YOU"
-                title="Profile"
-              />
-            ),
+            title: 'Live AI Call',
+            headerBackVisible: false,
           }}
         />
-      </Tab.Navigator>
+      </RootStack.Navigator>
     </NavigationContainer>
   );
 }

@@ -1,5 +1,28 @@
 import * as React from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import type {
+  CallOutcome,
+  CallTranscriptEntry,
+  ReportIssueType,
+} from '../services/manufacturerCallService';
+
+export type ManufacturerCallRecord = {
+  id: string;
+  callId: string;
+  scanId?: string;
+  timestamp: number;
+  productName: string;
+  brand?: string;
+  barcode?: string;
+  manufacturerPhone: string;
+  issueType: ReportIssueType;
+  allergens: string[];
+  outcome: CallOutcome;
+  summary: string;
+  transcript: CallTranscriptEntry[];
+  simulation: boolean;
+  takenOverByUser: boolean;
+};
 
 export type ScanRecord = {
   id: string;
@@ -60,6 +83,14 @@ type AppData = {
   addScan: (record: Omit<ScanRecord, 'id' | 'timestamp'>) => void;
   removeScan: (id: string) => void;
   clearHistory: () => void;
+  manufacturerCalls: ManufacturerCallRecord[];
+  addManufacturerCall: (
+    record: Omit<ManufacturerCallRecord, 'id' | 'timestamp'>
+  ) => void;
+  callApiBaseUrl: string;
+  setCallApiBaseUrl: (url: string) => void;
+  userPhone: string;
+  setUserPhone: (phone: string) => void;
   stats: ScanStats;
   /** Human-readable labels of the profile pieces that are still missing */
   profileGaps: string[];
@@ -71,7 +102,14 @@ const KEYS = {
   contacts: 'fs_contacts_v1',
   allergies: 'fs_allergies_v1',
   history: 'fs_scan_history_v1',
+  manufacturerCalls: 'fs_manufacturer_calls_v1',
+  callApiBaseUrl: 'fs_call_api_base_url_v1',
+  userPhone: 'fs_user_phone_v1',
 };
+
+const DEFAULT_CALL_API_BASE_URL =
+  process.env.EXPO_PUBLIC_CALL_API_BASE_URL?.trim() ||
+  'https://foodsenseagentcallerbackend.vercel.app';
 
 const EMPTY_PROFILE: ProfileDetails = { age: '', gender: '', bloodGroup: '' };
 
@@ -98,6 +136,13 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
   >([]);
   const [allergies, setAllergies] = React.useState<string[]>([]);
   const [history, setHistory] = React.useState<ScanRecord[]>([]);
+  const [manufacturerCalls, setManufacturerCalls] = React.useState<
+    ManufacturerCallRecord[]
+  >([]);
+  const [callApiBaseUrl, setCallApiBaseUrlState] = React.useState(
+    DEFAULT_CALL_API_BASE_URL
+  );
+  const [userPhone, setUserPhoneState] = React.useState('');
 
   // Load persisted state once
   React.useEffect(() => {
@@ -109,12 +154,18 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
           storedContacts,
           storedAllergies,
           storedHistory,
+          storedCalls,
+          storedApiUrl,
+          storedUserPhone,
         ] = await Promise.all([
           AsyncStorage.getItem(KEYS.name),
           AsyncStorage.getItem(KEYS.profile),
           AsyncStorage.getItem(KEYS.contacts),
           AsyncStorage.getItem(KEYS.allergies),
           AsyncStorage.getItem(KEYS.history),
+          AsyncStorage.getItem(KEYS.manufacturerCalls),
+          AsyncStorage.getItem(KEYS.callApiBaseUrl),
+          AsyncStorage.getItem(KEYS.userPhone),
         ]);
         if (name) setDisplayNameState(getStoredDisplayName(name));
         if (storedProfile)
@@ -122,6 +173,14 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
         if (storedContacts) setEmergencyContacts(JSON.parse(storedContacts));
         if (storedAllergies) setAllergies(JSON.parse(storedAllergies));
         if (storedHistory) setHistory(JSON.parse(storedHistory));
+        if (storedCalls) setManufacturerCalls(JSON.parse(storedCalls));
+        if (storedApiUrl) {
+          const parsedUrl = getStoredDisplayName(storedApiUrl);
+          if (parsedUrl) setCallApiBaseUrlState(parsedUrl);
+        }
+        if (storedUserPhone) {
+          setUserPhoneState(getStoredDisplayName(storedUserPhone));
+        }
       } catch (error) {
         console.error('Failed to load app data:', error);
       } finally {
@@ -263,6 +322,42 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
     persist(KEYS.history, []);
   }, [persist]);
 
+  const addManufacturerCall = React.useCallback(
+    (record: Omit<ManufacturerCallRecord, 'id' | 'timestamp'>) => {
+      setManufacturerCalls((prev) => {
+        const next = [
+          {
+            ...record,
+            id: `${Date.now()}-${Math.floor(Math.random() * 1e5)}`,
+            timestamp: Date.now(),
+          },
+          ...prev,
+        ].slice(0, 50);
+        persist(KEYS.manufacturerCalls, next);
+        return next;
+      });
+    },
+    [persist]
+  );
+
+  const setCallApiBaseUrl = React.useCallback(
+    (url: string) => {
+      const trimmed = url.trim();
+      setCallApiBaseUrlState(trimmed);
+      persist(KEYS.callApiBaseUrl, trimmed);
+    },
+    [persist]
+  );
+
+  const setUserPhone = React.useCallback(
+    (phone: string) => {
+      const trimmed = phone.trim();
+      setUserPhoneState(trimmed);
+      persist(KEYS.userPhone, trimmed);
+    },
+    [persist]
+  );
+
   const stats = React.useMemo<ScanStats>(
     () => ({
       totalScans: history.length,
@@ -299,6 +394,12 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
       addScan,
       removeScan,
       clearHistory,
+      manufacturerCalls,
+      addManufacturerCall,
+      callApiBaseUrl,
+      setCallApiBaseUrl,
+      userPhone,
+      setUserPhone,
       stats,
       profileGaps,
     }),
@@ -319,6 +420,12 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
       addScan,
       removeScan,
       clearHistory,
+      manufacturerCalls,
+      addManufacturerCall,
+      callApiBaseUrl,
+      setCallApiBaseUrl,
+      userPhone,
+      setUserPhone,
       stats,
       profileGaps,
     ]

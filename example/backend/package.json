@@ -1,0 +1,15 @@
+{
+  "name": "foodsense-vapi-backend",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Vercel Serverless Functions backend for Vapi AI manufacturer allergen calls with live takeover",
+  "scripts": {
+    "dev": "vercel dev",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@vercel/node": "^4.0.0",
+    "typescript": "^5.7.0"
+  }
+}

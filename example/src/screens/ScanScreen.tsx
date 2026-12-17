@@ -37,6 +37,7 @@ import * as ImagePicker from 'expo-image-picker';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useIsFocused, useNavigation } from '@react-navigation/native';
 import type { BottomTabNavigationProp } from '@react-navigation/bottom-tabs';
+import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useAudioPlayer } from 'expo-audio';
 import { Button, Chip, Surface } from 'react-native-paper';
 import { Ionicons } from '@expo/vector-icons';
@@ -48,7 +49,10 @@ import ProductDatabaseService, {
   BarcodeConnectionError,
   type ProductInfo,
 } from '../services/productDatabase';
-import type { RootTabParamList } from '../navigation/types';
+import type {
+  RootStackParamList,
+  RootTabParamList,
+} from '../navigation/types';
 
 const scanRegion = {
   left: '15%',
@@ -1128,6 +1132,35 @@ export default function ScanScreen() {
             >
               Scan Again
             </Button>
+
+            {result?.kind === 'product' && (
+              <Button
+                mode="outlined"
+                onPress={() => {
+                  const prod = result.product;
+                  const code = result.barcode;
+                  const detected =
+                    result.matching.length > 0
+                      ? result.matching
+                      : prod.allergens || [];
+                  handleCloseBarcodeResult();
+                  (
+                    navigation as unknown as NativeStackNavigationProp<RootStackParamList>
+                  ).navigate('CallManufacturer', {
+                    productName: prod.name,
+                    brand: prod.brand,
+                    barcode: code,
+                    detectedAllergens: detected,
+                    listedIngredients: prod.ingredients || [],
+                  });
+                }}
+                textColor={theme.colors.primary}
+                style={{ marginTop: 10, width: '100%', borderRadius: 12 }}
+                icon="phone-outgoing"
+              >
+                Call Manufacturer to Report Allergen
+              </Button>
+            )}
           </Surface>
         </View>
       </Modal>
