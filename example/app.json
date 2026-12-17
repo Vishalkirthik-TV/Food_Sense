@@ -1,6 +1,6 @@
 {
   "expo": {
-    "name": "RNVC OCR+",
+    "name": "FoodSense",
     "slug": "vision-ocr-example",
     "version": "1.0.0",
     "orientation": "default",
@@ -10,7 +10,7 @@
     "splash": {
       "image": "./assets/splash-icon.png",
       "resizeMode": "contain",
-      "backgroundColor": "#ffffff"
+      "backgroundColor": "#F5F3EC"
     },
     "ios": {
       "supportsTablet": true,
@@ -20,6 +20,10 @@
       "bundleIdentifier": "com.visionocr.example"
     },
     "android": {
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "backgroundColor": "#F5F3EC"
+      },
       "predictiveBackGestureEnabled": false,
       "permissions": [
         "android.permission.CAMERA",

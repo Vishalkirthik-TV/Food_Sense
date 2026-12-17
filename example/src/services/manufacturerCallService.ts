@@ -378,6 +378,49 @@ export function generateTranscriptSummary(params: {
   return parts.join(' ');
 }
 
+export type GeminiProductReport = {
+  productName: string;
+  brand: string;
+  summary: string;
+  riskLevel: 'high' | 'medium' | 'low' | 'unknown';
+  ingredients: string[];
+  detectedAllergens: string[];
+  matchingUserAllergens: string[];
+  ambiguousOrHiddenIngredients: string[];
+  hasSufficientInfo: boolean;
+  insufficientInfoReason: string | null;
+};
+
+export async function analyzeProductPhotoWithGemini(params: {
+  apiBaseUrl: string;
+  imageBase64: string;
+  mimeType?: string;
+  userAllergies: string[];
+  ocrTextHint?: string;
+}): Promise<GeminiProductReport> {
+  const base = normalizeBaseUrl(params.apiBaseUrl);
+  if (!base) {
+    throw new Error('Backend URL is not configured.');
+  }
+  const res = await fetch(`${base}/api/analyze-product`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      imageBase64: params.imageBase64,
+      mimeType: params.mimeType || 'image/jpeg',
+      userAllergies: params.userAllergies,
+      ocrTextHint: params.ocrTextHint,
+    }),
+  });
+  const data = await res.json();
+  if (!res.ok || !data?.report) {
+    throw new Error(
+      data?.error || `Gemini analysis failed (HTTP ${res.status})`
+    );
+  }
+  return data.report as GeminiProductReport;
+}
+
 export async function checkBackendHealth(
   apiBaseUrl: string
 ): Promise<HealthCheckResponse> {

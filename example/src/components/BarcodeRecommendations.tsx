@@ -12,17 +12,18 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import { ActivityIndicator, Button, Surface } from 'react-native-paper';
 
-import type { ScanRecord } from '../context/AppContext';
+import { useAppData, type ScanRecord } from '../context/AppContext';
 import {
   RecommendationError,
   requestAlternatives,
+  type AlternativeProduct,
 } from '../services/productRecommendations';
 import { theme } from '../theme/theme';
 
 type Recommendation =
   | { status: 'idle' | 'loading' | 'empty' }
   | { status: 'error'; message: string }
-  | { status: 'ready'; names: string[] };
+  | { status: 'ready'; items: AlternativeProduct[]; usedFallback: boolean };
 
 const stores = [
   { name: 'Amazon India', searchUrl: 'https://www.amazon.in/s?k=' },
@@ -35,6 +36,7 @@ export default function BarcodeRecommendations({
 }: {
   record: ScanRecord;
 }) {
+  const { callApiBaseUrl, allergies } = useAppData();
   const [result, setResult] = React.useState<Recommendation>({
     status: 'idle',
   });
@@ -55,16 +57,22 @@ export default function BarcodeRecommendations({
     pending.current = true;
     setResult({ status: 'loading' });
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 25_000);
+    const timeout = setTimeout(() => controller.abort(), 30_000);
     try {
-      const names = await requestAlternatives(
-        { product, brand: record.brand, matches: record.allergens },
+      const { items, usedFallback } = await requestAlternatives(
+        {
+          apiBaseUrl: callApiBaseUrl,
+          product,
+          brand: record.brand,
+          matches: record.allergens,
+          userAllergies: allergies,
+        },
         controller.signal
       );
-      if (names.length === 0) {
+      if (items.length === 0) {
         setResult({ status: 'empty' });
       } else {
-        setResult({ status: 'ready', names });
+        setResult({ status: 'ready', items, usedFallback });
       }
     } catch (error) {
       setResult({
@@ -91,9 +99,10 @@ export default function BarcodeRecommendations({
 
   return (
     <Surface style={styles.card}>
-      <Text style={styles.title}>Find alternatives</Text>
+      <Text style={styles.title}>Find safe alternatives</Text>
       <Text style={styles.copy}>
-        Sends this product’s name, brand, and allergen matches to OpenRouter.
+        Uses live web search with AI to find allergen-safe alternatives and
+        direct product links.
       </Text>
       <Button
         mode="contained"
@@ -168,27 +177,63 @@ export default function BarcodeRecommendations({
                       accessible={false}
                     />
                     <Text style={[styles.copy, styles.noticeCopy]}>
-                      These AI suggestions open store or web searches. Check the
-                      exact variant’s ingredient and allergen label before
-                      buying.
+                      {result.usedFallback
+                        ? 'AI is temporarily busy — here are direct allergen-free alternative links you can browse right away. Always check the package label before buying.'
+                        : 'AI found these safer alternatives via live web search. Always verify the ingredient and allergen label before buying.'}
                     </Text>
                   </View>
-                  {result.names.map((name) => (
-                    <View key={name} style={styles.productCard}>
-                      <Text style={styles.product}>{name}</Text>
+                  {result.items.map((item) => (
+                    <View key={item.name} style={styles.productCard}>
+                      <Text style={styles.product}>{item.name}</Text>
+                      <Text style={styles.reasonText}>{item.reason}</Text>
+
+                      {/* Primary link found by Gemini */}
+                      <Pressable
+                        accessibilityRole="link"
+                        accessibilityLabel={`Open ${item.name} product link`}
+                        style={({ pressed }) => [
+                          styles.primaryProductLink,
+                          pressed && styles.pressed,
+                        ]}
+                        onPress={() => {
+                          Linking.openURL(item.url).catch(() =>
+                            Alert.alert(
+                              'Couldn’t open link',
+                              'Try one of the store search links below.'
+                            )
+                          );
+                        }}
+                      >
+                        <Ionicons
+                          name="globe-outline"
+                          size={16}
+                          color="#FFFFFF"
+                          accessible={false}
+                        />
+                        <Text style={styles.primaryLinkText} numberOfLines={1}>
+                          Open Product Link ({item.sourceLabel})
+                        </Text>
+                        <Ionicons
+                          name="open-outline"
+                          size={15}
+                          color="#FFFFFF"
+                          accessible={false}
+                        />
+                      </Pressable>
+
                       <View style={styles.links}>
                         {stores.map((store) => (
                           <Pressable
                             key={store.name}
                             accessibilityRole="link"
-                            accessibilityLabel={`Search for ${name} on ${store.name}`}
+                            accessibilityLabel={`Search for ${item.name} on ${store.name}`}
                             style={({ pressed }) => [
                               styles.storeLink,
                               pressed && styles.pressed,
                             ]}
                             onPress={() => {
                               Linking.openURL(
-                                store.searchUrl + encodeURIComponent(name)
+                                store.searchUrl + encodeURIComponent(item.name)
                               ).catch(() =>
                                 Alert.alert(
                                   'Couldn’t open link',
@@ -323,6 +368,27 @@ const styles = StyleSheet.create({
     backgroundColor: theme.colors.surface,
   },
   product: { fontSize: 16, fontWeight: '800', color: theme.colors.onSurface },
+  reasonText: {
+    fontSize: 13,
+    lineHeight: 19,
+    color: theme.colors.onSurfaceVariant,
+  },
+  primaryProductLink: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    minHeight: 44,
+    paddingHorizontal: 14,
+    borderRadius: 12,
+    backgroundColor: theme.colors.primary,
+  },
+  primaryLinkText: {
+    flex: 1,
+    color: '#FFFFFF',
+    fontSize: 13.5,
+    fontWeight: '800',
+  },
   links: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   storeLink: {
     flexDirection: 'row',

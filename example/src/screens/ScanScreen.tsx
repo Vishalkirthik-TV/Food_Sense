@@ -6,6 +6,7 @@ import React, {
   useState,
 } from 'react';
 import {
+  ActivityIndicator,
   Alert,
   Dimensions,
   FlatList,
@@ -15,6 +16,8 @@ import {
   ScrollView,
   StyleSheet,
   Text,
+  TextInput,
+  TouchableOpacity,
   View,
 } from 'react-native';
 import {
@@ -22,6 +25,7 @@ import {
   useCameraDevice,
   useCameraPermission,
   useFrameOutput,
+  usePhotoOutput,
 } from 'react-native-vision-camera';
 import { scheduleOnRN } from 'react-native-worklets';
 import { useBarcodeScannerOutput } from 'react-native-vision-camera-barcode-scanner';
@@ -49,6 +53,17 @@ import ProductDatabaseService, {
   BarcodeConnectionError,
   type ProductInfo,
 } from '../services/productDatabase';
+import {
+  analyzeProductPhotoWithGemini,
+  isValidE164,
+  isValidEmail,
+  lookupManufacturerPhone,
+  normalizePhoneInput,
+  openEmailComposerFallback,
+  sendManufacturerEmail,
+  startManufacturerCall,
+  type GeminiProductReport,
+} from '../services/manufacturerCallService';
 import type {
   RootStackParamList,
   RootTabParamList,
@@ -118,6 +133,26 @@ type OcrPayload = {
 const SR_LEFT_PCT = parseFloat(scanRegion.left);
 const SR_TOP_PCT = parseFloat(scanRegion.top);
 
+/** Convert ArrayBuffer (JPEG bytes) to base64 without extra native deps */
+function arrayBufferToBase64(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer);
+  const chars =
+    'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  let result = '';
+  const len = bytes.length;
+  for (let i = 0; i < len; i += 3) {
+    const a = bytes[i]!;
+    const b = i + 1 < len ? bytes[i + 1]! : 0;
+    const c = i + 2 < len ? bytes[i + 2]! : 0;
+    const triplet = (a << 16) | (b << 8) | c;
+    result += chars[(triplet >> 18) & 63];
+    result += chars[(triplet >> 12) & 63];
+    result += i + 1 < len ? chars[(triplet >> 6) & 63] : '=';
+    result += i + 2 < len ? chars[triplet & 63] : '=';
+  }
+  return result;
+}
+
 /** Ported from foodsafe: split OCR text into individual ingredients */
 function parseIngredients(text: string): string[] {
   text = text
@@ -150,13 +185,34 @@ export default function ScanScreen() {
   const navigation = useNavigation<BottomTabNavigationProp<RootTabParamList>>();
   const device = useCameraDevice('back');
   const { hasPermission, requestPermission } = useCameraPermission();
-  const { allergies, addScan } = useAppData();
+  const { allergies, addScan, callApiBaseUrl, displayName, userPhone } =
+    useAppData();
 
   // ---- Example (ocr-plus) features ----
   const [image, setImage] = React.useState<string | null>(null);
   const [imageText, setImageText] = React.useState<string>('');
   const [targetLanguage, setTargetLanguage] = React.useState<Languages>('en');
   const [langPickerVisible, setLangPickerVisible] = React.useState(false);
+
+  // ---- Gemini photo capture & report ----
+  const [capturingPhoto, setCapturingPhoto] = useState(false);
+  const [capturedPhoto, setCapturedPhoto] = useState<{
+    uri: string;
+    base64: string;
+    mimeType: string;
+    ocrHint?: string;
+  } | null>(null);
+  const [analyzingPhoto, setAnalyzingPhoto] = useState(false);
+  const [geminiReport, setGeminiReport] = useState<GeminiProductReport | null>(
+    null
+  );
+  const [geminiPhone, setGeminiPhone] = useState('');
+  const [geminiEmail, setGeminiEmail] = useState('');
+  const [geminiLookingUp, setGeminiLookingUp] = useState(false);
+  const [geminiPhoneNote, setGeminiPhoneNote] = useState<string | null>(null);
+  const [geminiEmailNote, setGeminiEmailNote] = useState<string | null>(null);
+  const [geminiCalling, setGeminiCalling] = useState(false);
+  const [geminiEmailing, setGeminiEmailing] = useState(false);
 
   // ---- FoodSafe features ----
   const [scanMode, setScanMode] = React.useState<ScanMode>('ingredients');
@@ -576,6 +632,7 @@ export default function ScanScreen() {
           product: productInfo.name,
           brand: productInfo.brand,
           productImageUrl: productInfo.imageUrl,
+          ingredients: productInfo.ingredients,
           barcode,
           productAllergens: productInfo.allergens,
           preview: `${productInfo.name} (${barcode})`,
@@ -609,7 +666,14 @@ export default function ScanScreen() {
     },
   });
 
-  const outputs = scanMode === 'barcode' ? [barcodeOutput] : [frameOutput];
+  const photoOutput = usePhotoOutput({
+    containerFormat: 'jpeg',
+    quality: 0.7,
+    qualityPrioritization: 'balanced',
+  });
+
+  const outputs =
+    scanMode === 'barcode' ? [barcodeOutput] : [frameOutput, photoOutput];
 
   // ---- Allergen highlighting in the live text panel ----
   const highlightedWords = useMemo(() => {
@@ -688,6 +752,233 @@ export default function ScanScreen() {
 
     if (!result.canceled) {
       setImage(result.assets[0]!.uri);
+    }
+  };
+
+  // ---- Capture photo directly inside live camera & save preview thumbnail ----
+  const handleCaptureInCamera = async () => {
+    if (capturingPhoto || analyzingPhoto) return;
+    setCapturingPhoto(true);
+    try {
+      const photo = await photoOutput.capturePhoto(
+        { flashMode: 'off', enableShutterSound: true },
+        {}
+      );
+      try {
+        const [tempPath, fileBuffer] = await Promise.all([
+          photo.saveToTemporaryFileAsync(),
+          photo.getFileDataAsync(),
+        ]);
+        const uri = tempPath.startsWith('file://')
+          ? tempPath
+          : `file://${tempPath}`;
+        const base64 = arrayBufferToBase64(fileBuffer);
+        setCapturedPhoto({
+          uri,
+          base64,
+          mimeType: 'image/jpeg',
+          ocrHint: liveText,
+        });
+      } finally {
+        photo.dispose();
+      }
+    } catch (error) {
+      Alert.alert(
+        'Capture Failed',
+        error instanceof Error
+          ? error.message
+          : 'Could not capture photo from live camera.'
+      );
+    } finally {
+      setCapturingPhoto(false);
+    }
+  };
+
+  // ---- Send captured preview photo to Gemini AI & generate report ----
+  const handleAnalyzeCapturedPhoto = async () => {
+    if (!capturedPhoto || analyzingPhoto) return;
+
+    setAnalyzingPhoto(true);
+    setGeminiPhone('');
+    setGeminiEmail('');
+    setGeminiPhoneNote(null);
+    setGeminiEmailNote(null);
+
+    try {
+      const report = await analyzeProductPhotoWithGemini({
+        apiBaseUrl: callApiBaseUrl,
+        imageBase64: capturedPhoto.base64,
+        mimeType: capturedPhoto.mimeType,
+        userAllergies: allergies,
+        ocrTextHint: capturedPhoto.ocrHint,
+      });
+
+      setGeminiReport(report);
+
+      // Save to scan history
+      addScan({
+        type: 'ingredients',
+        riskLevel: report.riskLevel,
+        allergens: report.matchingUserAllergens,
+        product: report.productName,
+        brand: report.brand || undefined,
+        ingredients: report.ingredients,
+        productAllergens: report.detectedAllergens,
+        capturedImageUri: capturedPhoto.uri,
+        preview: report.summary,
+      });
+
+      // Only scrape company phone & email if Gemini reports insufficient product info
+      if (!report.hasSufficientInfo && callApiBaseUrl) {
+        setGeminiLookingUp(true);
+        lookupManufacturerPhone({
+          apiBaseUrl: callApiBaseUrl,
+          brand: report.brand || undefined,
+          productName: report.productName,
+        })
+          .then((res) => {
+            if (res.phone) {
+              setGeminiPhone(res.phone);
+              setGeminiPhoneNote(`Found via ${res.source || 'web scrape'}`);
+            } else {
+              setGeminiPhoneNote('No company number found — enter manually');
+            }
+            if (res.email) {
+              setGeminiEmail(res.email);
+              setGeminiEmailNote(
+                `Found via ${res.emailSource || 'web scrape'}`
+              );
+            } else {
+              setGeminiEmailNote('No company email found — enter manually');
+            }
+          })
+          .catch(() => {
+            setGeminiPhoneNote('No company number found — enter manually');
+            setGeminiEmailNote('No company email found — enter manually');
+          })
+          .finally(() => setGeminiLookingUp(false));
+      }
+    } catch (error) {
+      Alert.alert(
+        'AI Analysis Failed',
+        error instanceof Error ? error.message : 'Could not analyze photo.'
+      );
+    } finally {
+      setAnalyzingPhoto(false);
+    }
+  };
+
+  const handleGeminiQuickCall = async () => {
+    if (!geminiReport) return;
+    const normalized = normalizePhoneInput(geminiPhone);
+    if (!isValidE164(normalized)) {
+      Alert.alert(
+        'Enter a valid phone number',
+        'Include country code, e.g. +15551234567 or +919876543210.'
+      );
+      return;
+    }
+
+    const reportAllergens =
+      geminiReport.matchingUserAllergens.length > 0
+        ? geminiReport.matchingUserAllergens
+        : allergies.length > 0
+          ? allergies
+          : geminiReport.detectedAllergens.length > 0
+            ? geminiReport.detectedAllergens
+            : ['potential hidden allergens'];
+
+    setGeminiCalling(true);
+    try {
+      const response = await startManufacturerCall({
+        apiBaseUrl: callApiBaseUrl,
+        simulationMode: false,
+        manufacturerPhone: normalized,
+        userTakeoverPhone: userPhone || undefined,
+        callerName: displayName || undefined,
+        productName: geminiReport.productName,
+        brand: geminiReport.brand || undefined,
+        issueType: 'missing_allergen',
+        allergens: reportAllergens,
+        listedIngredients: geminiReport.ingredients,
+        extraNotes: geminiReport.insufficientInfoReason || undefined,
+      });
+
+      const currentReport = geminiReport;
+      setGeminiReport(null);
+      (
+        navigation as unknown as NativeStackNavigationProp<RootStackParamList>
+      ).navigate('ActiveCall', {
+        callId: response.callId,
+        apiBaseUrl: callApiBaseUrl,
+        simulation: false,
+        controlUrl: response.controlUrl,
+        productName: currentReport.productName,
+        brand: currentReport.brand || undefined,
+        manufacturerPhone: normalized,
+        userTakeoverPhone: userPhone || undefined,
+        callerName: displayName || undefined,
+        issueType: 'missing_allergen',
+        allergens: reportAllergens,
+      });
+    } catch (error) {
+      Alert.alert(
+        'Could not start AI call',
+        error instanceof Error ? error.message : 'Unexpected error'
+      );
+    } finally {
+      setGeminiCalling(false);
+    }
+  };
+
+  const handleGeminiEmail = async () => {
+    if (!geminiReport) return;
+    const trimmed = geminiEmail.trim();
+    if (!isValidEmail(trimmed)) {
+      Alert.alert(
+        'Enter a valid email',
+        'Type the company customer care email address (e.g. care@company.com).'
+      );
+      return;
+    }
+
+    const reportAllergens =
+      geminiReport.matchingUserAllergens.length > 0
+        ? geminiReport.matchingUserAllergens
+        : allergies.length > 0
+          ? allergies
+          : ['potential hidden allergens'];
+
+    const emailPayload = {
+      to: trimmed,
+      callerName: displayName || undefined,
+      productName: geminiReport.productName,
+      brand: geminiReport.brand || undefined,
+      allergens: reportAllergens,
+      listedIngredients: geminiReport.ingredients,
+      extraNotes: geminiReport.insufficientInfoReason || undefined,
+    };
+
+    setGeminiEmailing(true);
+    try {
+      await sendManufacturerEmail({
+        apiBaseUrl: callApiBaseUrl,
+        ...emailPayload,
+      });
+      Alert.alert(
+        'Email Sent!',
+        `Your allergen sourcing inquiry was sent to ${trimmed}.`
+      );
+    } catch {
+      const opened = await openEmailComposerFallback(emailPayload);
+      if (!opened) {
+        Alert.alert(
+          'Could not open Gmail',
+          `Please email ${trimmed} directly from your mail app.`
+        );
+      }
+    } finally {
+      setGeminiEmailing(false);
     }
   };
 
@@ -822,6 +1113,81 @@ export default function ScanScreen() {
         />
       </Pressable>
 
+      {/* Capture photo directly inside live camera (Live OCR / Ingredients mode) */}
+      {scanMode === 'ingredients' && !result && (
+        <Pressable
+          style={[
+            styles.geminiCaptureButton,
+            { bottom: 18 + insets.bottom },
+            (capturingPhoto || analyzingPhoto) && { opacity: 0.7 },
+          ]}
+          onPress={handleCaptureInCamera}
+          disabled={capturingPhoto || analyzingPhoto}
+          accessibilityRole="button"
+          accessibilityLabel="Capture photo from live camera"
+        >
+          {capturingPhoto ? (
+            <ActivityIndicator size="small" color="#FFFFFF" />
+          ) : (
+            <Ionicons name="camera" size={26} color="#FFFFFF" />
+          )}
+          <Text style={styles.geminiCaptureLabel}>
+            {capturingPhoto ? 'Capturing...' : 'Capture'}
+          </Text>
+        </Pressable>
+      )}
+
+      {/* Captured photo preview thumbnail on bottom-left — tap to run Gemini AI report */}
+      {scanMode === 'ingredients' && !result && capturedPhoto && (
+        <View
+          style={[
+            styles.capturePreviewWrap,
+            { bottom: 88 + insets.bottom },
+          ]}
+        >
+          <Pressable
+            style={styles.capturePreviewButton}
+            onPress={handleAnalyzeCapturedPhoto}
+            disabled={analyzingPhoto}
+            accessibilityRole="button"
+            accessibilityLabel="Analyze captured photo with AI"
+          >
+            <Image
+              source={{ uri: capturedPhoto.uri }}
+              style={styles.capturePreviewImage}
+              resizeMode="cover"
+            />
+            <View style={styles.capturePreviewBadge}>
+              <Ionicons name="sparkles" size={11} color="#FFFFFF" />
+              <Text style={styles.capturePreviewBadgeText}>AI Report</Text>
+            </View>
+          </Pressable>
+          <Pressable
+            style={styles.capturePreviewDismiss}
+            onPress={() => setCapturedPhoto(null)}
+            accessibilityRole="button"
+            accessibilityLabel="Clear captured photo"
+          >
+            <Ionicons name="close" size={12} color="#FFFFFF" />
+          </Pressable>
+        </View>
+      )}
+
+      {/* Analyzing with Gemini overlay */}
+      {analyzingPhoto && (
+        <View style={styles.analyzingOverlay}>
+          <Surface style={styles.analyzingCard}>
+            <ActivityIndicator size="large" color={theme.colors.primary} />
+            <Text style={styles.analyzingTitle}>
+              Analyzing product with AI...
+            </Text>
+            <Text style={styles.analyzingSub}>
+              Checking ingredients, hidden allergens, and label completeness.
+            </Text>
+          </Surface>
+        </View>
+      )}
+
       {/* ---------- Ingredients mode overlays ---------- */}
       {scanMode === 'ingredients' && (
         <>
@@ -851,7 +1217,7 @@ export default function ScanScreen() {
 
           {/* Live text panel — the recognized text itself with red allergen highlights */}
           {!result && wordCount > 0 && (
-            <View style={[styles.livePanel, { bottom: 92 + insets.bottom }]}>
+            <View style={[styles.livePanel, { bottom: 108 + insets.bottom }]}>
               <View style={styles.livePanelHeader}>
                 <Text style={styles.livePanelTitle}>
                   Detected text (→ {selectedLabel})
@@ -1160,6 +1526,253 @@ export default function ScanScreen() {
               >
                 Call Manufacturer to Report Allergen
               </Button>
+            )}
+          </Surface>
+        </View>
+      </Modal>
+
+      {/* ---------- Gemini Product Report Modal ---------- */}
+      <Modal
+        visible={geminiReport !== null}
+        animationType="slide"
+        transparent
+        onRequestClose={() => setGeminiReport(null)}
+      >
+        <View style={styles.geminiModalBackdrop}>
+          <Surface style={styles.geminiModalSheet}>
+            {geminiReport && (
+              <>
+                <View style={styles.geminiModalHeader}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.geminiEyebrow}>AI PRODUCT REPORT</Text>
+                    <Text style={styles.geminiProductTitle} numberOfLines={2}>
+                      {geminiReport.productName}
+                    </Text>
+                    {!!geminiReport.brand && (
+                      <Text style={styles.geminiBrandText}>
+                        {geminiReport.brand}
+                      </Text>
+                    )}
+                  </View>
+                  <TouchableOpacity
+                    style={styles.geminiCloseBtn}
+                    onPress={() => setGeminiReport(null)}
+                  >
+                    <Ionicons
+                      name="close"
+                      size={22}
+                      color={theme.colors.onSurface}
+                    />
+                  </TouchableOpacity>
+                </View>
+
+                <ScrollView
+                  style={styles.geminiScroll}
+                  contentContainerStyle={styles.geminiScrollContent}
+                >
+                  {/* Risk Banner */}
+                  <View
+                    style={[
+                      styles.geminiRiskBanner,
+                      geminiReport.riskLevel === 'high'
+                        ? { backgroundColor: theme.colors.errorContainer }
+                        : geminiReport.riskLevel === 'medium'
+                          ? { backgroundColor: theme.colors.tertiaryContainer }
+                          : { backgroundColor: theme.colors.primaryContainer },
+                    ]}
+                  >
+                    <Ionicons
+                      name={
+                        geminiReport.riskLevel === 'high'
+                          ? 'alert-circle'
+                          : geminiReport.riskLevel === 'medium'
+                            ? 'warning'
+                            : 'checkmark-circle'
+                      }
+                      size={22}
+                      color={
+                        geminiReport.riskLevel === 'high'
+                          ? theme.colors.error
+                          : geminiReport.riskLevel === 'medium'
+                            ? theme.colors.tertiary
+                            : theme.colors.primary
+                      }
+                    />
+                    <Text style={styles.geminiSummaryText}>
+                      {geminiReport.summary}
+                    </Text>
+                  </View>
+
+                  {/* Matching User Allergens */}
+                  {geminiReport.matchingUserAllergens.length > 0 && (
+                    <View style={styles.geminiSection}>
+                      <Text style={styles.geminiSectionLabel}>
+                        YOUR ALLERGENS DETECTED
+                      </Text>
+                      <View style={styles.geminiChipWrap}>
+                        {geminiReport.matchingUserAllergens.map((a) => (
+                          <View key={a} style={styles.geminiAlertChip}>
+                            <Text style={styles.geminiAlertChipText}>{a}</Text>
+                          </View>
+                        ))}
+                      </View>
+                    </View>
+                  )}
+
+                  {/* Ambiguous / Hidden Ingredients */}
+                  {geminiReport.ambiguousOrHiddenIngredients.length > 0 && (
+                    <View style={styles.geminiSection}>
+                      <Text style={styles.geminiSectionLabel}>
+                        UNCLEAR / HIDDEN INGREDIENT SOURCING
+                      </Text>
+                      <View style={styles.geminiChipWrap}>
+                        {geminiReport.ambiguousOrHiddenIngredients.map((a) => (
+                          <View key={a} style={styles.geminiWarnChip}>
+                            <Text style={styles.geminiWarnChipText}>{a}</Text>
+                          </View>
+                        ))}
+                      </View>
+                    </View>
+                  )}
+
+                  {/* Ingredients */}
+                  {geminiReport.ingredients.length > 0 && (
+                    <View style={styles.geminiSection}>
+                      <Text style={styles.geminiSectionLabel}>
+                        READABLE INGREDIENTS ({geminiReport.ingredients.length})
+                      </Text>
+                      <Text style={styles.geminiIngredientsText}>
+                        {geminiReport.ingredients.join(', ')}
+                      </Text>
+                    </View>
+                  )}
+
+                  {/* Conditional Call & Email: ONLY shown when label info is NOT sufficient */}
+                  {geminiReport.hasSufficientInfo ? (
+                    <View style={styles.sufficientBox}>
+                      <Ionicons
+                        name="shield-checkmark"
+                        size={20}
+                        color={theme.colors.primary}
+                      />
+                      <Text style={styles.sufficientText}>
+                        Label provides sufficient ingredient and allergen
+                        information. No company inquiry needed.
+                      </Text>
+                    </View>
+                  ) : (
+                    <View style={styles.insufficientBox}>
+                      <View style={styles.insufficientHeader}>
+                        <Ionicons
+                          name="information-circle"
+                          size={18}
+                          color={theme.colors.tertiary}
+                        />
+                        <Text style={styles.insufficientTitle}>
+                          Insufficient Label Information
+                        </Text>
+                      </View>
+                      <Text style={styles.insufficientReason}>
+                        {geminiReport.insufficientInfoReason ||
+                          'Ingredient sourcing or allergen details are incomplete. Contact the company to verify.'}
+                      </Text>
+
+                      {geminiLookingUp && (
+                        <View style={styles.geminiLookupRow}>
+                          <ActivityIndicator
+                            size="small"
+                            color={theme.colors.primary}
+                          />
+                          <Text style={styles.geminiLookupText}>
+                            Scraping company phone & email from the internet...
+                          </Text>
+                        </View>
+                      )}
+
+                      {/* Call Company Row */}
+                      <View style={styles.geminiContactRow}>
+                        <TextInput
+                          style={styles.geminiContactInput}
+                          value={geminiPhone}
+                          onChangeText={setGeminiPhone}
+                          keyboardType="phone-pad"
+                          placeholder="+1 800 555 0199"
+                          placeholderTextColor={theme.colors.onSurfaceVariant}
+                        />
+                        <TouchableOpacity
+                          style={styles.geminiCallBtn}
+                          onPress={handleGeminiQuickCall}
+                          disabled={geminiCalling}
+                        >
+                          {geminiCalling ? (
+                            <ActivityIndicator size="small" color="#FFFFFF" />
+                          ) : (
+                            <Ionicons name="call" size={16} color="#FFFFFF" />
+                          )}
+                          <Text style={styles.geminiCallBtnText}>Call</Text>
+                        </TouchableOpacity>
+                      </View>
+                      {!!geminiPhoneNote && (
+                        <Text style={styles.geminiFieldNote}>
+                          {geminiPhoneNote}
+                        </Text>
+                      )}
+
+                      {/* Email Company Row */}
+                      <View
+                        style={[styles.geminiContactRow, { marginTop: 10 }]}
+                      >
+                        <TextInput
+                          style={styles.geminiContactInput}
+                          value={geminiEmail}
+                          onChangeText={setGeminiEmail}
+                          keyboardType="email-address"
+                          autoCapitalize="none"
+                          autoCorrect={false}
+                          placeholder="care@company.com"
+                          placeholderTextColor={theme.colors.onSurfaceVariant}
+                        />
+                        <TouchableOpacity
+                          style={styles.geminiEmailBtn}
+                          onPress={handleGeminiEmail}
+                          disabled={geminiEmailing}
+                        >
+                          {geminiEmailing ? (
+                            <ActivityIndicator
+                              size="small"
+                              color={theme.colors.primary}
+                            />
+                          ) : (
+                            <Ionicons
+                              name="mail-outline"
+                              size={16}
+                              color={theme.colors.primary}
+                            />
+                          )}
+                          <Text style={styles.geminiEmailBtnText}>Email</Text>
+                        </TouchableOpacity>
+                      </View>
+                      {!!geminiEmailNote && (
+                        <Text style={styles.geminiFieldNote}>
+                          {geminiEmailNote}
+                        </Text>
+                      )}
+                    </View>
+                  )}
+                </ScrollView>
+
+                <View style={styles.geminiFooter}>
+                  <Button
+                    mode="contained"
+                    onPress={() => setGeminiReport(null)}
+                    buttonColor={theme.colors.primary}
+                    textColor="#FFFFFF"
+                    style={{ borderRadius: 12 }}
+                  >
+                    Done
+                  </Button>
+                </View>
+              </>
             )}
           </Surface>
         </View>
@@ -1665,5 +2278,311 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
     paddingVertical: 8,
     borderRadius: 20,
+  },
+  geminiCaptureButton: {
+    position: 'absolute',
+    alignSelf: 'center',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 22,
+    height: 54,
+    borderRadius: 27,
+    backgroundColor: theme.colors.primary,
+    borderWidth: 2,
+    borderColor: '#FFFFFF',
+    elevation: 5,
+  },
+  geminiCaptureLabel: {
+    color: '#FFFFFF',
+    fontSize: 14.5,
+    fontWeight: '800',
+  },
+  capturePreviewWrap: {
+    position: 'absolute',
+    left: 20,
+    zIndex: 15,
+  },
+  capturePreviewButton: {
+    width: 68,
+    height: 68,
+    borderRadius: 16,
+    overflow: 'hidden',
+    borderWidth: 2.5,
+    borderColor: '#FFFFFF',
+    backgroundColor: '#111',
+    elevation: 6,
+  },
+  capturePreviewImage: {
+    width: '100%',
+    height: '100%',
+  },
+  capturePreviewBadge: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 3,
+    paddingVertical: 3,
+    backgroundColor: 'rgba(0, 133, 77, 0.92)',
+  },
+  capturePreviewBadgeText: {
+    color: '#FFFFFF',
+    fontSize: 9.5,
+    fontWeight: '800',
+  },
+  capturePreviewDismiss: {
+    position: 'absolute',
+    top: -6,
+    right: -6,
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    backgroundColor: 'rgba(20, 20, 20, 0.85)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1.5,
+    borderColor: '#FFFFFF',
+  },
+  analyzingOverlay: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    backgroundColor: 'rgba(0,0,0,0.55)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: 28,
+    zIndex: 20,
+  },
+  analyzingCard: {
+    width: '100%',
+    borderRadius: 20,
+    padding: 22,
+    alignItems: 'center',
+    backgroundColor: theme.colors.surface,
+    gap: 10,
+  },
+  analyzingTitle: {
+    fontSize: 16,
+    fontWeight: '800',
+    color: theme.colors.onSurface,
+    textAlign: 'center',
+  },
+  analyzingSub: {
+    fontSize: 13,
+    color: theme.colors.onSurfaceVariant,
+    textAlign: 'center',
+    lineHeight: 19,
+  },
+  geminiModalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.5)',
+    justifyContent: 'flex-end',
+  },
+  geminiModalSheet: {
+    maxHeight: '90%',
+    minHeight: '55%',
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    backgroundColor: theme.colors.background,
+    overflow: 'hidden',
+  },
+  geminiModalHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    paddingHorizontal: 18,
+    paddingVertical: 15,
+    backgroundColor: theme.colors.surface,
+    borderBottomWidth: 1,
+    borderBottomColor: theme.colors.outline,
+  },
+  geminiEyebrow: {
+    fontSize: 10,
+    fontWeight: '800',
+    letterSpacing: 1,
+    color: theme.colors.primary,
+  },
+  geminiProductTitle: {
+    fontSize: 18,
+    fontWeight: '800',
+    color: theme.colors.onSurface,
+    marginTop: 2,
+  },
+  geminiBrandText: {
+    fontSize: 13,
+    color: theme.colors.onSurfaceVariant,
+    marginTop: 2,
+  },
+  geminiCloseBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: theme.colors.surfaceVariant,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  geminiScroll: { flex: 1 },
+  geminiScrollContent: { padding: 16, gap: 14 },
+  geminiRiskBanner: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 10,
+    padding: 13,
+    borderRadius: 14,
+  },
+  geminiSummaryText: {
+    flex: 1,
+    fontSize: 13.5,
+    lineHeight: 20,
+    color: theme.colors.onSurface,
+    fontWeight: '600',
+  },
+  geminiSection: { gap: 8 },
+  geminiSectionLabel: {
+    fontSize: 10,
+    fontWeight: '800',
+    letterSpacing: 0.9,
+    color: theme.colors.onSurfaceVariant,
+  },
+  geminiChipWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
+  geminiAlertChip: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 10,
+    backgroundColor: theme.colors.errorContainer,
+  },
+  geminiAlertChipText: {
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: theme.colors.error,
+  },
+  geminiWarnChip: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 10,
+    backgroundColor: theme.colors.tertiaryContainer,
+  },
+  geminiWarnChipText: {
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: theme.colors.tertiary,
+  },
+  geminiIngredientsText: {
+    fontSize: 13,
+    lineHeight: 19,
+    color: theme.colors.onSurface,
+  },
+  sufficientBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    padding: 13,
+    borderRadius: 14,
+    backgroundColor: theme.colors.primaryContainer,
+  },
+  sufficientText: {
+    flex: 1,
+    fontSize: 13,
+    lineHeight: 18,
+    color: theme.colors.primary,
+    fontWeight: '700',
+  },
+  insufficientBox: {
+    padding: 14,
+    borderRadius: 16,
+    backgroundColor: theme.colors.surface,
+    borderWidth: 1,
+    borderColor: theme.colors.tertiary,
+  },
+  insufficientHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginBottom: 4,
+  },
+  insufficientTitle: {
+    fontSize: 14,
+    fontWeight: '800',
+    color: theme.colors.tertiary,
+  },
+  insufficientReason: {
+    fontSize: 12.5,
+    lineHeight: 18,
+    color: theme.colors.onSurfaceVariant,
+    marginBottom: 12,
+  },
+  geminiLookupRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginBottom: 10,
+  },
+  geminiLookupText: {
+    fontSize: 12,
+    color: theme.colors.onSurfaceVariant,
+  },
+  geminiContactRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  geminiContactInput: {
+    flex: 1,
+    backgroundColor: theme.colors.surfaceVariant,
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    fontSize: 14,
+    color: theme.colors.onSurface,
+    borderWidth: 1,
+    borderColor: theme.colors.outline,
+  },
+  geminiCallBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 15,
+    paddingVertical: 11,
+    borderRadius: 12,
+    backgroundColor: theme.colors.primary,
+  },
+  geminiCallBtnText: {
+    color: '#FFFFFF',
+    fontWeight: '800',
+    fontSize: 13.5,
+  },
+  geminiEmailBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 14,
+    paddingVertical: 11,
+    borderRadius: 12,
+    backgroundColor: theme.colors.primaryContainer,
+    borderWidth: 1,
+    borderColor: theme.colors.primary,
+  },
+  geminiEmailBtnText: {
+    color: theme.colors.primary,
+    fontWeight: '800',
+    fontSize: 13.5,
+  },
+  geminiFieldNote: {
+    fontSize: 11.5,
+    color: theme.colors.onSurfaceVariant,
+    marginTop: 4,
+  },
+  geminiFooter: {
+    padding: 14,
+    paddingBottom: 24,
+    backgroundColor: theme.colors.surface,
+    borderTopWidth: 1,
+    borderTopColor: theme.colors.outline,
   },
 });

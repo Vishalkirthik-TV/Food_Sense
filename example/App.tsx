@@ -6,7 +6,14 @@ import {
 } from '@react-navigation/bottom-tabs';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { Ionicons } from '@expo/vector-icons';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import {
+  Animated,
+  Image,
+  Pressable,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
 
 import HomeScreen from './src/screens/HomeScreen';
 import ScanScreen from './src/screens/ScanScreen';
@@ -189,36 +196,68 @@ function MainTabs() {
 }
 
 export default function App() {
+  const [showSplash, setShowSplash] = React.useState(true);
+  const splashOpacity = React.useRef(new Animated.Value(1)).current;
+
+  React.useEffect(() => {
+    const timer = setTimeout(() => {
+      Animated.timing(splashOpacity, {
+        toValue: 0,
+        duration: 420,
+        useNativeDriver: true,
+      }).start(() => setShowSplash(false));
+    }, 950);
+    return () => clearTimeout(timer);
+  }, [splashOpacity]);
+
   return (
-    <NavigationContainer>
-      <RootStack.Navigator
-        screenOptions={{
-          contentStyle: { backgroundColor: theme.colors.background },
-          headerStyle: { backgroundColor: theme.colors.background },
-          headerShadowVisible: false,
-          headerTintColor: theme.colors.onSurface,
-        }}
-      >
-        <RootStack.Screen
-          name="MainTabs"
-          component={MainTabs}
-          options={{ headerShown: false }}
-        />
-        <RootStack.Screen
-          name="CallManufacturer"
-          component={CallManufacturerScreen}
-          options={{ title: 'Call Manufacturer' }}
-        />
-        <RootStack.Screen
-          name="ActiveCall"
-          component={ActiveCallScreen}
-          options={{
-            title: 'Live AI Call',
-            headerBackVisible: false,
+    <View style={{ flex: 1 }}>
+      <NavigationContainer>
+        <RootStack.Navigator
+          screenOptions={{
+            contentStyle: { backgroundColor: theme.colors.background },
+            headerStyle: { backgroundColor: theme.colors.background },
+            headerShadowVisible: false,
+            headerTintColor: theme.colors.onSurface,
           }}
-        />
-      </RootStack.Navigator>
-    </NavigationContainer>
+        >
+          <RootStack.Screen
+            name="MainTabs"
+            component={MainTabs}
+            options={{ headerShown: false }}
+          />
+          <RootStack.Screen
+            name="CallManufacturer"
+            component={CallManufacturerScreen}
+            options={{ title: 'Call Manufacturer' }}
+          />
+          <RootStack.Screen
+            name="ActiveCall"
+            component={ActiveCallScreen}
+            options={{
+              title: 'Live AI Call',
+              headerBackVisible: false,
+            }}
+          />
+        </RootStack.Navigator>
+      </NavigationContainer>
+
+      {showSplash && (
+        <Animated.View
+          style={[styles.splashOverlay, { opacity: splashOpacity }]}
+          pointerEvents="none"
+        >
+          <Image
+            source={require('./assets/FoodSense_Logo.png')}
+            style={styles.splashLogo}
+            resizeMode="contain"
+          />
+          <Text style={styles.splashTagline}>
+            Smart Allergen &amp; Ingredient Safety
+          </Text>
+        </Animated.View>
+      )}
+    </View>
   );
 }
 
@@ -249,5 +288,29 @@ const styles = StyleSheet.create({
     lineHeight: 21,
     fontWeight: '800',
     letterSpacing: -0.3,
+  },
+  splashOverlay: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    backgroundColor: theme.colors.background,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 36,
+    zIndex: 999,
+  },
+  splashLogo: {
+    width: '78%',
+    maxWidth: 300,
+    height: 92,
+  },
+  splashTagline: {
+    marginTop: 12,
+    fontSize: 13.5,
+    fontWeight: '700',
+    letterSpacing: 0.4,
+    color: theme.colors.secondary,
   },
 });

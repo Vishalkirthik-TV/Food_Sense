@@ -24,6 +24,7 @@ import {
   type ManufacturerCallRecord,
   type ScanRecord,
 } from '../context/AppContext';
+import { isAllergenic } from '../services/allergenDatabase';
 import {
   generateTranscriptSummary,
   isValidE164,
@@ -45,8 +46,11 @@ type Props = NativeStackScreenProps<HistoryStackParamList, 'HistoryDetail'>;
 
 function ScanArtwork({ record }: { record: ScanRecord }) {
   const [failed, setFailed] = React.useState(false);
-  const uri = record.type === 'barcode' ? record.productImageUrl : undefined;
-  const showPhoto = !!uri && /^https:\/\//i.test(uri) && !failed;
+  const uri =
+    record.capturedImageUri ||
+    (record.type === 'barcode' ? record.productImageUrl : undefined);
+  const showPhoto =
+    !!uri && /^(https?:\/\/|file:\/\/|content:\/\/|data:image\/)/i.test(uri) && !failed;
 
   return (
     <View style={[styles.artwork, showPhoto && styles.artworkWithPhoto]}>
@@ -54,7 +58,7 @@ function ScanArtwork({ record }: { record: ScanRecord }) {
         <Image
           source={{ uri }}
           style={styles.productImage}
-          resizeMode="contain"
+          resizeMode="cover"
           accessible={false}
           onError={() => setFailed(true)}
         />
@@ -123,6 +127,18 @@ function getRiskInfo(record: ScanRecord): RiskInfo {
   }
 }
 
+const AMBIGUOUS_INGREDIENT_RE =
+  /\b(natural flavou?rs?|artificial flavou?rs?|flavou?rings?|spices?|seasonings?|vegetable oil|lecithin|emulsifier|modified .*starch|starch|mono-?\s*and\s*diglycerides|hydroly[sz]ed|caramel colou?r|processing aid|whey|casein|gelatin)\b/i;
+
+type IngredientStatus = 'flagged' | 'verify' | 'clear';
+
+type ClassifiedIngredient = {
+  name: string;
+  status: IngredientStatus;
+};
+
+type IngredientFilter = 'all' | 'flagged' | 'verify';
+
 function formatFullDate(timestamp: number): string {
   return new Date(timestamp).toLocaleString(undefined, {
     weekday: 'short',
@@ -163,12 +179,80 @@ export default function HistoryDetailScreen({ route, navigation }: Props) {
   const [callSummaries, setCallSummaries] = React.useState<
     Record<string, string>
   >({});
+  const [ingredientFilter, setIngredientFilter] =
+    React.useState<IngredientFilter>('all');
+  const [ingredientSearch, setIngredientSearch] = React.useState('');
+  const [ingredientsExpanded, setIngredientsExpanded] = React.useState(false);
 
   const record = history.find((r) => r.id === scanId);
   const relatedCalls = React.useMemo(
     () => manufacturerCalls.filter((c) => c.scanId === scanId),
     [manufacturerCalls, scanId]
   );
+
+  const classifiedIngredients = React.useMemo<ClassifiedIngredient[]>(() => {
+    const raw = record?.ingredients || [];
+    const seen = new Set<string>();
+    const list: ClassifiedIngredient[] = [];
+    for (const item of raw) {
+      const cleaned = item.trim();
+      if (!cleaned) continue;
+      const key = cleaned.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+
+      const matchedByRecord = (record?.allergens || []).some(
+        (a) =>
+          key.includes(a.toLowerCase()) || a.toLowerCase().includes(key)
+      );
+      const isFlagged =
+        matchedByRecord ||
+        (allergies.length > 0 && isAllergenic(cleaned, allergies));
+
+      const status: IngredientStatus = isFlagged
+        ? 'flagged'
+        : AMBIGUOUS_INGREDIENT_RE.test(cleaned)
+          ? 'verify'
+          : 'clear';
+
+      list.push({ name: cleaned, status });
+    }
+
+    const order: Record<IngredientStatus, number> = {
+      flagged: 0,
+      verify: 1,
+      clear: 2,
+    };
+    return list.sort((a, b) => order[a.status] - order[b.status]);
+  }, [record?.ingredients, record?.allergens, allergies]);
+
+  const ingredientCounts = React.useMemo(() => {
+    let flagged = 0;
+    let verify = 0;
+    let clear = 0;
+    for (const item of classifiedIngredients) {
+      if (item.status === 'flagged') flagged += 1;
+      else if (item.status === 'verify') verify += 1;
+      else clear += 1;
+    }
+    return {
+      total: classifiedIngredients.length,
+      flagged,
+      verify,
+      clear,
+    };
+  }, [classifiedIngredients]);
+
+  const filteredIngredients = React.useMemo(() => {
+    const q = ingredientSearch.trim().toLowerCase();
+    return classifiedIngredients.filter((item) => {
+      if (ingredientFilter !== 'all' && item.status !== ingredientFilter) {
+        return false;
+      }
+      if (q && !item.name.toLowerCase().includes(q)) return false;
+      return true;
+    });
+  }, [classifiedIngredients, ingredientFilter, ingredientSearch]);
 
   // Auto-scrape manufacturer customer care number when opening a saved product
   React.useEffect(() => {
@@ -381,19 +465,20 @@ export default function HistoryDetailScreen({ route, navigation }: Props) {
       <Surface style={styles.scanHeader}>
         <View style={styles.identityRow}>
           <ScanArtwork
-            key={`${record.id}:${record.productImageUrl ?? ''}`}
+            key={`${record.id}:${record.capturedImageUri ?? record.productImageUrl ?? ''}`}
             record={record}
           />
           <View style={styles.identityText}>
             {!isIngredients && !!record.product && (
               <Text style={styles.scanType}>Barcode scan</Text>
             )}
+            {isIngredients && !!record.capturedImageUri && (
+              <Text style={styles.scanType}>AI Photo Scan</Text>
+            )}
             <Text style={styles.productName} accessibilityRole="header">
-              {isIngredients
-                ? 'Ingredient scan'
-                : record.product || 'Barcode scan'}
+              {record.product || (isIngredients ? 'Ingredient scan' : 'Barcode scan')}
             </Text>
-            {!isIngredients && !!record.brand && (
+            {!!record.brand && (
               <Text style={styles.productBrand}>{record.brand}</Text>
             )}
           </View>
@@ -448,6 +533,18 @@ export default function HistoryDetailScreen({ route, navigation }: Props) {
           )}
         </View>
       </Surface>
+
+      {/* Captured Product Photo (for AI Photo Scans) */}
+      {!!record.capturedImageUri && (
+        <Surface style={styles.card}>
+          <Text style={styles.sectionLabel}>CAPTURED PHOTO</Text>
+          <Image
+            source={{ uri: record.capturedImageUri }}
+            style={styles.capturedPhotoPreview}
+            resizeMode="cover"
+          />
+        </Surface>
+      )}
 
       {/* Call Company / Manufacturer directly from saved product */}
       <Surface style={styles.card}>
@@ -730,35 +827,227 @@ export default function HistoryDetailScreen({ route, navigation }: Props) {
           </Surface>
         )}
 
-      {/* Ingredients */}
-      {isIngredients && (
+      {/* Detected Ingredients (shown for every scan) */}
+      {(classifiedIngredients.length > 0 || !!record.preview) && (
         <Surface style={styles.card}>
-          <Text style={styles.sectionLabel}>
-            {record.ingredients && record.ingredients.length > 0
-              ? `DETECTED INGREDIENTS (${record.ingredients.length})`
-              : 'DETECTED TEXT'}
-          </Text>
-          {record.ingredients && record.ingredients.length > 0 ? (
-            <View style={styles.chipRow}>
-              {record.ingredients.map((ingredient, index) => (
-                <View
-                  key={`${ingredient}-${index}`}
-                  style={styles.ingredientPill}
-                >
-                  <Text style={styles.ingredientPillText}>{ingredient}</Text>
+          <View style={styles.ingredientsHeaderRow}>
+            <Text style={styles.sectionLabelInline}>
+              {classifiedIngredients.length > 0
+                ? 'DETECTED INGREDIENTS'
+                : 'DETECTED TEXT'}
+            </Text>
+            {classifiedIngredients.length > 0 && (
+              <View style={styles.ingredientTotalPill}>
+                <Text style={styles.ingredientTotalText}>
+                  {ingredientCounts.total} total
+                </Text>
+              </View>
+            )}
+          </View>
+
+          {classifiedIngredients.length > 0 ? (
+            <>
+              {/* Quick visual breakdown */}
+              <View style={styles.ingredientStatsRow}>
+                {ingredientCounts.flagged > 0 && (
+                  <View style={[styles.statPill, styles.statPillDanger]}>
+                    <Ionicons
+                      name="alert-circle"
+                      size={13}
+                      color={theme.colors.error}
+                    />
+                    <Text style={styles.statPillDangerText}>
+                      {ingredientCounts.flagged} Flagged
+                    </Text>
+                  </View>
+                )}
+                {ingredientCounts.verify > 0 && (
+                  <View style={[styles.statPill, styles.statPillWarn]}>
+                    <Ionicons
+                      name="help-circle"
+                      size={13}
+                      color={theme.colors.tertiary}
+                    />
+                    <Text style={styles.statPillWarnText}>
+                      {ingredientCounts.verify} Check Source
+                    </Text>
+                  </View>
+                )}
+                <View style={[styles.statPill, styles.statPillClear]}>
+                  <Ionicons
+                    name="checkmark-circle"
+                    size={13}
+                    color={theme.colors.primary}
+                  />
+                  <Text style={styles.statPillClearText}>
+                    {ingredientCounts.clear} Clear
+                  </Text>
                 </View>
-              ))}
-            </View>
+              </View>
+
+              {/* Filter tabs + search (when helpful) */}
+              {(ingredientCounts.flagged > 0 ||
+                ingredientCounts.verify > 0) && (
+                <View style={styles.filterTabsRow}>
+                  {(
+                    [
+                      { key: 'all', label: `All (${ingredientCounts.total})` },
+                      ...(ingredientCounts.flagged > 0
+                        ? [
+                            {
+                              key: 'flagged' as const,
+                              label: `Flagged (${ingredientCounts.flagged})`,
+                            },
+                          ]
+                        : []),
+                      ...(ingredientCounts.verify > 0
+                        ? [
+                            {
+                              key: 'verify' as const,
+                              label: `Check Source (${ingredientCounts.verify})`,
+                            },
+                          ]
+                        : []),
+                    ] as Array<{ key: IngredientFilter; label: string }>
+                  ).map((tab) => {
+                    const active = ingredientFilter === tab.key;
+                    return (
+                      <TouchableOpacity
+                        key={tab.key}
+                        style={[
+                          styles.filterTab,
+                          active && styles.filterTabActive,
+                        ]}
+                        activeOpacity={0.8}
+                        onPress={() => setIngredientFilter(tab.key)}
+                      >
+                        <Text
+                          style={[
+                            styles.filterTabText,
+                            active && styles.filterTabTextActive,
+                          ]}
+                        >
+                          {tab.label}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+              )}
+
+              {classifiedIngredients.length >= 8 && (
+                <View style={styles.ingredientSearchWrap}>
+                  <Ionicons
+                    name="search-outline"
+                    size={16}
+                    color={theme.colors.onSurfaceVariant}
+                  />
+                  <TextInput
+                    style={styles.ingredientSearchInput}
+                    value={ingredientSearch}
+                    onChangeText={setIngredientSearch}
+                    placeholder="Filter ingredients (e.g. soy, oil, milk)..."
+                    placeholderTextColor={theme.colors.onSurfaceVariant}
+                  />
+                  {!!ingredientSearch && (
+                    <TouchableOpacity onPress={() => setIngredientSearch('')}>
+                      <Ionicons
+                        name="close-circle"
+                        size={16}
+                        color={theme.colors.onSurfaceVariant}
+                      />
+                    </TouchableOpacity>
+                  )}
+                </View>
+              )}
+
+              {/* Categorized ingredient chips */}
+              {filteredIngredients.length > 0 ? (
+                <>
+                  <View style={styles.chipRow}>
+                    {(ingredientsExpanded || ingredientSearch.trim()
+                      ? filteredIngredients
+                      : filteredIngredients.slice(0, 12)
+                    ).map((item, index) => (
+                      <View
+                        key={`${item.name}-${index}`}
+                        style={[
+                          styles.ingredientPill,
+                          item.status === 'flagged' && styles.alertPill,
+                          item.status === 'verify' && styles.verifyPill,
+                          item.status === 'clear' && styles.clearPill,
+                        ]}
+                      >
+                        <Ionicons
+                          name={
+                            item.status === 'flagged'
+                              ? 'alert-circle'
+                              : item.status === 'verify'
+                                ? 'help-circle-outline'
+                                : 'checkmark-circle-outline'
+                          }
+                          size={14}
+                          color={
+                            item.status === 'flagged'
+                              ? theme.colors.error
+                              : item.status === 'verify'
+                                ? theme.colors.tertiary
+                                : theme.colors.primary
+                          }
+                        />
+                        <Text
+                          style={[
+                            styles.ingredientPillText,
+                            item.status === 'flagged' && styles.alertPillText,
+                            item.status === 'verify' && styles.verifyPillText,
+                          ]}
+                        >
+                          {item.name}
+                        </Text>
+                      </View>
+                    ))}
+                  </View>
+
+                  {!ingredientSearch.trim() &&
+                    filteredIngredients.length > 12 && (
+                      <TouchableOpacity
+                        style={styles.expandIngredientsBtn}
+                        activeOpacity={0.8}
+                        onPress={() => setIngredientsExpanded((v) => !v)}
+                      >
+                        <Text style={styles.expandIngredientsText}>
+                          {ingredientsExpanded
+                            ? 'Show fewer ingredients'
+                            : `Show all ${filteredIngredients.length} ingredients (+${filteredIngredients.length - 12} more)`}
+                        </Text>
+                        <Ionicons
+                          name={
+                            ingredientsExpanded ? 'chevron-up' : 'chevron-down'
+                          }
+                          size={16}
+                          color={theme.colors.primary}
+                        />
+                      </TouchableOpacity>
+                    )}
+                </>
+              ) : (
+                <Text style={styles.noMatchText}>
+                  No ingredients match "{ingredientSearch}".
+                </Text>
+              )}
+            </>
           ) : (
             <Text style={styles.previewText}>{record.preview}</Text>
           )}
+
           <Text style={styles.hint}>
-            Recognized on-device — always verify the physical label.
+            Flagged items match your allergy profile; amber items may have
+            hidden allergen sourcing. Always verify the physical label.
           </Text>
         </Surface>
       )}
 
-      {record.type === 'barcode' && (
+      {(record.type === 'barcode' || !!record.product) && (
         <BarcodeRecommendations key={record.id} record={record} />
       )}
 
@@ -949,7 +1238,13 @@ const styles = StyleSheet.create({
     backgroundColor: theme.colors.primaryContainer,
   },
   artworkWithPhoto: { backgroundColor: theme.colors.surfaceBright },
-  productImage: { width: '100%', height: '100%' },
+  productImage: { width: '100%', height: '100%', borderRadius: 12 },
+  capturedPhotoPreview: {
+    width: '100%',
+    height: 220,
+    borderRadius: 14,
+    backgroundColor: theme.colors.surfaceVariant,
+  },
   scanType: {
     color: theme.colors.secondary,
     fontSize: 12,
@@ -1049,6 +1344,137 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     fontSize: 12.5,
     lineHeight: 18,
+  },
+  verifyPill: {
+    backgroundColor: theme.colors.tertiaryContainer,
+    borderWidth: 1,
+    borderColor: '#E5CEAA',
+  },
+  verifyPillText: {
+    color: theme.colors.tertiary,
+    fontWeight: '700',
+  },
+  clearPill: {
+    backgroundColor: theme.colors.surfaceVariant,
+    borderWidth: 1,
+    borderColor: theme.colors.outline,
+  },
+  ingredientsHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 10,
+  },
+  sectionLabelInline: {
+    fontSize: 10,
+    fontWeight: '800',
+    color: theme.colors.onSurfaceVariant,
+    letterSpacing: 1,
+  },
+  ingredientTotalPill: {
+    paddingHorizontal: 9,
+    paddingVertical: 3,
+    borderRadius: 999,
+    backgroundColor: theme.colors.surfaceVariant,
+  },
+  ingredientTotalText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: theme.colors.onSurfaceVariant,
+  },
+  ingredientStatsRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 7,
+    marginBottom: 12,
+  },
+  statPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 999,
+  },
+  statPillDanger: { backgroundColor: theme.colors.errorContainer },
+  statPillDangerText: {
+    fontSize: 11.5,
+    fontWeight: '800',
+    color: theme.colors.error,
+  },
+  statPillWarn: { backgroundColor: theme.colors.tertiaryContainer },
+  statPillWarnText: {
+    fontSize: 11.5,
+    fontWeight: '800',
+    color: theme.colors.tertiary,
+  },
+  statPillClear: { backgroundColor: theme.colors.primaryContainer },
+  statPillClearText: {
+    fontSize: 11.5,
+    fontWeight: '800',
+    color: theme.colors.primary,
+  },
+  filterTabsRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+    marginBottom: 10,
+  },
+  filterTab: {
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+    borderRadius: 10,
+    backgroundColor: theme.colors.surfaceVariant,
+  },
+  filterTabActive: {
+    backgroundColor: theme.colors.primary,
+  },
+  filterTabText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: theme.colors.onSurfaceVariant,
+  },
+  filterTabTextActive: {
+    color: '#FFFFFF',
+  },
+  ingredientSearchWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 11,
+    paddingVertical: 8,
+    borderRadius: 12,
+    backgroundColor: theme.colors.surfaceVariant,
+    borderWidth: 1,
+    borderColor: theme.colors.outline,
+    marginBottom: 12,
+  },
+  ingredientSearchInput: {
+    flex: 1,
+    fontSize: 13.5,
+    color: theme.colors.onSurface,
+    paddingVertical: 0,
+  },
+  expandIngredientsBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    marginTop: 12,
+    paddingVertical: 9,
+    borderRadius: 12,
+    backgroundColor: theme.colors.primaryContainer,
+  },
+  expandIngredientsText: {
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: theme.colors.primary,
+  },
+  noMatchText: {
+    fontSize: 13,
+    color: theme.colors.onSurfaceVariant,
+    fontStyle: 'italic',
+    paddingVertical: 8,
   },
   safeRow: {
     flexDirection: 'row',

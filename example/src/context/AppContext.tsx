@@ -39,6 +39,8 @@ export type ScanRecord = {
   barcode?: string;
   brand?: string;
   productImageUrl?: string;
+  /** Local URI of photo captured during AI Capture */
+  capturedImageUri?: string;
   /** Barcode scans: every allergen the product declares (not just yours) */
   productAllergens?: string[];
 };
