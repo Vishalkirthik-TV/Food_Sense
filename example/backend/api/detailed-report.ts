@@ -5,6 +5,7 @@ import {
   handleResearchStatus,
 } from '../lib/research/http';
 import { handleGetReports, handleSaveReport } from '../lib/reports';
+import { handleSaveScan, handleSaveScans } from '../lib/scanStore';
 
 type ScanPayload = {
   type?: 'ingredients' | 'barcode';
@@ -251,6 +252,12 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   // Per-user detailed report storage (authenticated with the app session JWT).
   if (req.method === 'POST' && action === 'save-report') {
     return handleSaveReport(req, res);
+  }
+  if (req.method === 'POST' && action === 'save-scan') {
+    return handleSaveScan(req, res);
+  }
+  if (req.method === 'POST' && action === 'save-scans') {
+    return handleSaveScans(req, res);
   }
   if (req.method === 'GET' && action === 'reports') {
     return handleGetReports(req, res);

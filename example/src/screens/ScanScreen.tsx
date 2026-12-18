@@ -48,10 +48,12 @@ import { Button, Chip, Surface } from 'react-native-paper';
 import { Ionicons } from '@expo/vector-icons';
 
 import { theme } from '../theme/theme';
-import { useAppData } from '../context/AppContext';
+import { useAppData, type ScanRecord } from '../context/AppContext';
+import { useAuth } from '../context/AuthContext';
 import ScanVerdictModal, {
   type ScanVerdict,
 } from '../components/ScanVerdictModal';
+import { syncScanToCloud } from '../services/detailedReportService';
 import { detectAllergens, isAllergenic } from '../services/allergenDatabase';
 import { vibrateAllergenAlert } from '../services/alertFeedback';
 import ProductDatabaseService, {
@@ -201,6 +203,36 @@ export default function ScanScreen() {
   const { hasPermission, requestPermission } = useCameraPermission();
   const { allergies, addScan, callApiBaseUrl, displayName, userPhone } =
     useAppData();
+  const { token } = useAuth();
+
+  const persistScan = useCallback(
+    (entry: Omit<ScanRecord, 'id' | 'timestamp'>): string => {
+      const id = addScan(entry);
+      if (token) {
+        syncScanToCloud({
+          apiBaseUrl: callApiBaseUrl,
+          token,
+          scanId: id,
+          scan: {
+            type: entry.type,
+            product: entry.product,
+            brand: entry.brand,
+            barcode: entry.barcode,
+            riskLevel: entry.riskLevel,
+            allergens: entry.allergens,
+            productAllergens: entry.productAllergens,
+            ingredients: entry.ingredients,
+            preview: entry.preview,
+            timestamp: Date.now(),
+          },
+        }).catch((error) =>
+          console.warn('Could not sync scan to MongoDB:', error)
+        );
+      }
+      return id;
+    },
+    [addScan, token, callApiBaseUrl]
+  );
 
   // ---- Example (ocr-plus) features ----
   const [image, setImage] = React.useState<string | null>(null);
@@ -579,7 +611,7 @@ export default function ScanScreen() {
       sessionRef.current.recordedRank = rank;
       if (Date.now() - lastRecordTimeRef.current > 4000) {
         lastRecordTimeRef.current = Date.now();
-        const scanId = addScan({
+        const scanId = persistScan({
           type: 'ingredients',
           riskLevel: analysis.riskLevel,
           allergens: analysis.allergens,
@@ -597,7 +629,7 @@ export default function ScanScreen() {
         });
       }
     }
-  }, [liveText, analysis, wordCount, playAllergenAlert, addScan, labelVerdict]);
+  }, [liveText, analysis, wordCount, playAllergenAlert, persistScan, labelVerdict]);
 
   // ---- Result / resume handling ----
   const handleCloseBarcodeResult = useCallback(() => {
@@ -695,7 +727,7 @@ export default function ScanScreen() {
         const hasAllergens = matchingAllergens.length > 0;
         const risk = hasAllergens ? 'high' : allergyCheck.riskLevel;
 
-        const scanId = addScan({
+        const scanId = persistScan({
           type: 'barcode',
           riskLevel: risk,
           allergens: matchingAllergens,
@@ -733,7 +765,7 @@ export default function ScanScreen() {
         setIsLoadingBarcode(false);
       }
     },
-    [allergies, addScan, playAllergenAlert]
+    [allergies, persistScan, playAllergenAlert]
   );
 
   const barcodeOutput = useBarcodeScannerOutput({
@@ -901,7 +933,7 @@ export default function ScanScreen() {
       setGeminiReport(report);
 
       // Save to scan history
-      addScan({
+      persistScan({
         type: 'ingredients',
         riskLevel: report.riskLevel,
         allergens: report.matchingUserAllergens,

@@ -522,3 +522,80 @@ export async function fetchDetailedReport(input: {
   if (!payload?.report) return null;
   return normalizeReport({ report: payload.report });
 }
+
+export type CloudScanPayload = {
+  type: 'ingredients' | 'barcode' | 'food';
+  product?: string;
+  brand?: string;
+  barcode?: string;
+  riskLevel: 'high' | 'medium' | 'low' | 'unknown';
+  allergens: string[];
+  productAllergens?: string[];
+  ingredients?: string[];
+  preview?: string;
+  timestamp?: number;
+};
+
+/** Mirrors a local scan into MongoDB so the leaderboard can aggregate it. */
+export async function syncScanToCloud(input: {
+  apiBaseUrl: string;
+  token: string;
+  scanId: string;
+  scan: CloudScanPayload;
+}): Promise<void> {
+  const base = normalizeBaseUrl(input.apiBaseUrl);
+  if (!base || !input.token) return;
+
+  const response = await fetch(
+    `${base}/api/detailed-report?action=save-scan`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${input.token}`,
+      },
+      body: JSON.stringify({ scanId: input.scanId, ...input.scan }),
+    }
+  );
+  if (!response.ok) {
+    const payload: any = await response.json().catch(() => null);
+    throw new DetailedReportError(
+      typeof payload?.error === 'string' && payload.error.trim()
+        ? payload.error.trim()
+        : `Syncing the scan failed (HTTP ${response.status}).`
+    );
+  }
+}
+
+/** Backfills a whole local history in one request. */
+export async function syncScansToCloud(input: {
+  apiBaseUrl: string;
+  token: string;
+  scans: Array<{ scanId: string; scan: CloudScanPayload }>;
+}): Promise<number> {
+  const base = normalizeBaseUrl(input.apiBaseUrl);
+  if (!base || !input.token || input.scans.length === 0) return 0;
+
+  const response = await fetch(
+    `${base}/api/detailed-report?action=save-scans`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${input.token}`,
+      },
+      body: JSON.stringify({ scans: input.scans.slice(0, 200) }),
+    }
+  );
+  const payload: any = await response.json().catch(() => null);
+  if (!response.ok) {
+    throw new DetailedReportError(
+      typeof payload?.error === 'string' && payload.error.trim()
+        ? payload.error.trim()
+        : `Syncing scan history failed (HTTP ${response.status}).`
+    );
+  }
+  return typeof payload?.saved === 'number'
+    ? payload.saved
+    : input.scans.length;
+}

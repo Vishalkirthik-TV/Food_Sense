@@ -21,6 +21,178 @@ export type GeminiProductReport = {
   insufficientInfoReason: string | null;
 };
 
+function normalizeReport(rawText: string): GeminiProductReport | null {
+  const cleaned = rawText
+    .replace(/^```json\s*/i, '')
+    .replace(/^```\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  const start = cleaned.indexOf('{');
+  const end = cleaned.lastIndexOf('}');
+  if (start === -1 || end <= start) return null;
+
+  let parsed: Partial<GeminiProductReport>;
+  try {
+    parsed = JSON.parse(cleaned.slice(start, end + 1));
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+
+  const hasMeaningfulContent =
+    !!parsed.productName?.trim() ||
+    !!parsed.summary?.trim() ||
+    (Array.isArray(parsed.ingredients) && parsed.ingredients.length > 0) ||
+    (Array.isArray(parsed.detectedAllergens) &&
+      parsed.detectedAllergens.length > 0) ||
+    parsed.hasSufficientInfo === true;
+  if (!hasMeaningfulContent) return null;
+
+  return {
+    productName: parsed.productName?.trim() || 'Scanned Product',
+    brand: parsed.brand?.trim() || '',
+    summary:
+      parsed.summary?.trim() ||
+      'Analyzed the photo. Please review the ingredient and allergen details below.',
+    riskLevel:
+      parsed.riskLevel === 'high' ||
+      parsed.riskLevel === 'medium' ||
+      parsed.riskLevel === 'low'
+        ? parsed.riskLevel
+        : 'unknown',
+    ingredients: Array.isArray(parsed.ingredients)
+      ? parsed.ingredients.map(String).filter(Boolean)
+      : [],
+    detectedAllergens: Array.isArray(parsed.detectedAllergens)
+      ? parsed.detectedAllergens.map(String).filter(Boolean)
+      : [],
+    matchingUserAllergens: Array.isArray(parsed.matchingUserAllergens)
+      ? parsed.matchingUserAllergens.map(String).filter(Boolean)
+      : [],
+    ambiguousOrHiddenIngredients: Array.isArray(
+      parsed.ambiguousOrHiddenIngredients
+    )
+      ? parsed.ambiguousOrHiddenIngredients.map(String).filter(Boolean)
+      : [],
+    hasSufficientInfo: Boolean(parsed.hasSufficientInfo),
+    insufficientInfoReason: parsed.hasSufficientInfo
+      ? null
+      : parsed.insufficientInfoReason?.trim() ||
+        'The label does not provide complete ingredient sourcing or allergen information.',
+  };
+}
+
+async function callGemini(input: {
+  apiKey: string;
+  model: string;
+  prompt: string;
+  mimeType: string;
+  rawBase64: string;
+}): Promise<string> {
+  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+    input.model
+  )}:generateContent?key=${encodeURIComponent(input.apiKey)}`;
+
+  const response = await fetch(endpoint, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    signal: AbortSignal.timeout(40_000),
+    body: JSON.stringify({
+      contents: [
+        {
+          role: 'user',
+          parts: [
+            { text: input.prompt },
+            {
+              inlineData: {
+                mimeType: input.mimeType,
+                data: input.rawBase64,
+              },
+            },
+          ],
+        },
+      ],
+      generationConfig: {
+        temperature: 0.2,
+        responseMimeType: 'application/json',
+      },
+    }),
+  });
+
+  const data = await response.json().catch(() => null);
+  if (!response.ok) {
+    throw new Error(
+      data?.error?.message || `Gemini API returned HTTP ${response.status}`
+    );
+  }
+  const text: string =
+    data?.candidates?.[0]?.content?.parts
+      ?.map((part: any) => (typeof part?.text === 'string' ? part.text : ''))
+      .join('\n')
+      .trim() || '';
+  if (!text) throw new Error('Gemini returned an empty response');
+  return text;
+}
+
+async function callOpenRouter(input: {
+  apiKey: string;
+  model: string;
+  prompt: string;
+  mimeType: string;
+  rawBase64: string;
+}): Promise<string> {
+  // openrouter/free routes across free models and filters for the capabilities
+  // the request needs - including image understanding for this photo call.
+  const response = await fetch(
+    'https://openrouter.ai/api/v1/chat/completions',
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${input.apiKey}`,
+        'Content-Type': 'application/json',
+        'HTTP-Referer': 'https://foodsense.app',
+        'X-Title': 'FoodSense',
+      },
+      signal: AbortSignal.timeout(45_000),
+      body: JSON.stringify({
+        model: input.model,
+        temperature: 0.2,
+        max_tokens: 2200,
+        messages: [
+          {
+            role: 'system',
+            content:
+              'You are a careful food-allergy safety assistant. Never declare food safe. Reply with JSON only.',
+          },
+          {
+            role: 'user',
+            content: [
+              { type: 'text', text: input.prompt },
+              {
+                type: 'image_url',
+                image_url: {
+                  url: `data:${input.mimeType};base64,${input.rawBase64}`,
+                },
+              },
+            ],
+          },
+        ],
+      }),
+    }
+  );
+
+  const data = await response.json().catch(() => null);
+  if (!response.ok) {
+    throw new Error(
+      data?.error?.message ||
+        `OpenRouter returned HTTP ${response.status}`
+    );
+  }
+  const text: string = data?.choices?.[0]?.message?.content || '';
+  if (!text.trim()) throw new Error('OpenRouter returned an empty response');
+  return text;
+}
+
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   if (handlePreflight(req, res)) return;
   if (req.method !== 'POST') {
@@ -29,12 +201,16 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   if (!checkAuth(req, res)) return;
 
   const geminiApiKey = process.env.GEMINI_API_KEY?.trim() || '';
-  const model = process.env.GEMINI_MODEL?.trim() || 'gemini-3.5-flash-lite';
+  const geminiModel =
+    process.env.GEMINI_MODEL?.trim() || 'gemini-3.5-flash-lite';
+  const openRouterApiKey = process.env.OPENROUTER_API_KEY?.trim() || '';
+  const openRouterModel =
+    process.env.OPENROUTER_MODEL?.trim() || 'openrouter/free';
 
-  if (!geminiApiKey) {
+  if (!geminiApiKey && !openRouterApiKey) {
     return res.status(500).json({
       error:
-        'GEMINI_API_KEY is not set in Vercel environment variables. Add it in Vercel Settings -> Environment Variables.',
+        'No AI provider is configured. Add GEMINI_API_KEY or OPENROUTER_API_KEY in Vercel environment variables.',
     });
   }
 
@@ -84,101 +260,53 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     `- For a prepared dish, never assume it is safe: infer likely ingredients, name the allergens they commonly carry, and recommend confirming with the restaurant or kitchen.`,
   ].join('\n');
 
-  try {
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-      model
-    )}:generateContent?key=${encodeURIComponent(geminiApiKey)}`;
-
-    const response = await fetch(endpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        contents: [
-          {
-            role: 'user',
-            parts: [
-              { text: prompt },
-              {
-                inlineData: {
-                  mimeType,
-                  data: rawBase64,
-                },
-              },
-            ],
-          },
-        ],
-        generationConfig: {
-          temperature: 0.2,
-          responseMimeType: 'application/json',
-        },
-      }),
-    });
-
-    const data = await response.json();
-    if (!response.ok) {
-      return res.status(response.status).json({
-        error:
-          data?.error?.message ||
-          `Gemini API returned HTTP ${response.status}`,
+  let geminiError = geminiApiKey ? 'not tried' : 'not configured';
+  if (geminiApiKey) {
+    try {
+      const rawText = await callGemini({
+        apiKey: geminiApiKey,
+        model: geminiModel,
+        prompt,
+        mimeType,
+        rawBase64,
       });
+      const report = normalizeReport(rawText);
+      if (report) {
+        return res.status(200).json({ ok: true, provider: 'gemini', report });
+      }
+      geminiError = 'Gemini returned an unreadable report';
+    } catch (error) {
+      geminiError =
+        error instanceof Error ? error.message : 'Gemini analysis failed';
+      console.error('Gemini photo analysis failed, trying OpenRouter:', error);
     }
-
-    const rawText: string =
-      data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
-    if (!rawText) {
-      return res
-        .status(502)
-        .json({ error: 'Gemini returned an empty response.' });
-    }
-
-    const cleanedJson = rawText
-      .replace(/^```json\s*/i, '')
-      .replace(/^```\s*/i, '')
-      .replace(/\s*```$/i, '')
-      .trim();
-
-    const parsed = JSON.parse(cleanedJson) as Partial<GeminiProductReport>;
-
-    const report: GeminiProductReport = {
-      productName: parsed.productName?.trim() || 'Scanned Product',
-      brand: parsed.brand?.trim() || '',
-      summary:
-        parsed.summary?.trim() ||
-        'Analyzed the product photo. Please review the ingredient and allergen details below.',
-      riskLevel:
-        parsed.riskLevel === 'high' ||
-        parsed.riskLevel === 'medium' ||
-        parsed.riskLevel === 'low'
-          ? parsed.riskLevel
-          : 'unknown',
-      ingredients: Array.isArray(parsed.ingredients)
-        ? parsed.ingredients.map(String).filter(Boolean)
-        : [],
-      detectedAllergens: Array.isArray(parsed.detectedAllergens)
-        ? parsed.detectedAllergens.map(String).filter(Boolean)
-        : [],
-      matchingUserAllergens: Array.isArray(parsed.matchingUserAllergens)
-        ? parsed.matchingUserAllergens.map(String).filter(Boolean)
-        : [],
-      ambiguousOrHiddenIngredients: Array.isArray(
-        parsed.ambiguousOrHiddenIngredients
-      )
-        ? parsed.ambiguousOrHiddenIngredients.map(String).filter(Boolean)
-        : [],
-      hasSufficientInfo: Boolean(parsed.hasSufficientInfo),
-      insufficientInfoReason: parsed.hasSufficientInfo
-        ? null
-        : parsed.insufficientInfoReason?.trim() ||
-          'The label does not provide complete ingredient sourcing or allergen information.',
-    };
-
-    return res.status(200).json({ ok: true, report });
-  } catch (error) {
-    return res.status(502).json({
-      error:
-        error instanceof Error
-          ? error.message
-          : 'Failed to analyze product photo with Gemini',
-    });
   }
+
+  let openRouterError = openRouterApiKey ? 'not tried' : 'not configured';
+  if (openRouterApiKey) {
+    try {
+      const rawText = await callOpenRouter({
+        apiKey: openRouterApiKey,
+        model: openRouterModel,
+        prompt,
+        mimeType,
+        rawBase64,
+      });
+      const report = normalizeReport(rawText);
+      if (report) {
+        return res
+          .status(200)
+          .json({ ok: true, provider: 'openrouter', report });
+      }
+      openRouterError = 'OpenRouter returned an unreadable report';
+    } catch (error) {
+      openRouterError =
+        error instanceof Error ? error.message : 'OpenRouter analysis failed';
+      console.error('OpenRouter photo analysis failed:', error);
+    }
+  }
+
+  return res.status(502).json({
+    error: `AI analysis failed. Gemini: ${geminiError}. OpenRouter: ${openRouterError}. Please try again.`,
+  });
 }
