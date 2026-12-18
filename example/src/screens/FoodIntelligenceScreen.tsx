@@ -1500,7 +1500,7 @@ export default function FoodIntelligenceScreen() {
               <View style={styles.placeHeroText}>
                 <Text style={styles.sectionLabel}>ALLERGEN LEADERBOARD</Text>
                 <Text style={styles.placeHeroTitle}>
-                  Products that matter for you.
+                  Top allergen-risk products for you.
                 </Text>
               </View>
             </View>
