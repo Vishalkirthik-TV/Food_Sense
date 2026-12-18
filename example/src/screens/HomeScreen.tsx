@@ -18,6 +18,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { useAppData } from '../context/AppContext';
 import { theme } from '../theme/theme';
 import type { RootTabParamList } from '../navigation/types';
+import { addVolumeUpDoublePressListener } from '../../modules/volume-key';
 
 type Props = BottomTabScreenProps<RootTabParamList, 'Home'>;
 
@@ -175,6 +176,15 @@ const HomeScreen: React.FC<Props> = ({ navigation }: Props) => {
     setEmergencyVisible(false);
     setShowMedicalInfo(false);
   };
+
+  // Double-press the hardware volume-up key to open the emergency panel.
+  React.useEffect(() => {
+    const subscription = addVolumeUpDoublePressListener(() => {
+      setShowMedicalInfo(false);
+      setEmergencyVisible(true);
+    });
+    return () => subscription.remove();
+  }, []);
 
   const callNumber = (number: string) => {
     closeEmergency();
