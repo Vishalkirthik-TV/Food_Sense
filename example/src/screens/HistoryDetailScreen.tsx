@@ -19,6 +19,7 @@ import { Ionicons } from '@expo/vector-icons';
 
 import AllergenIcon from '../components/AllergenIcon';
 import BarcodeRecommendations from '../components/BarcodeRecommendations';
+import DetailedReportSection from '../components/DetailedReportSection';
 import {
   useAppData,
   type ManufacturerCallRecord,
@@ -1050,6 +1051,8 @@ export default function HistoryDetailScreen({ route, navigation }: Props) {
       {(record.type === 'barcode' || !!record.product) && (
         <BarcodeRecommendations key={record.id} record={record} />
       )}
+
+      <DetailedReportSection key={`report-${record.id}`} record={record} />
 
       {/* Delete */}
       <TouchableOpacity

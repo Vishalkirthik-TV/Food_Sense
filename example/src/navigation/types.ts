@@ -28,15 +28,21 @@ export type ActiveCallParams = {
 };
 
 export type RootStackParamList = {
+  Boot: undefined;
+  Onboarding: undefined;
+  Login: undefined;
+  Register: undefined;
   MainTabs: undefined;
+  DetailedReport: { scanId: string };
   CallManufacturer: CallManufacturerParams;
   ActiveCall: ActiveCallParams;
 };
 
 export type RootTabParamList = {
   Home: undefined;
-  Scan: undefined;
   History: undefined;
+  Scan: undefined;
+  Community: undefined;
   Profile: undefined;
 };
 

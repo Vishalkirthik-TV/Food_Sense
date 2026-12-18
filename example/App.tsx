@@ -2,14 +2,12 @@ import * as React from 'react';
 import { NavigationContainer } from '@react-navigation/native';
 import {
   createBottomTabNavigator,
-  type BottomTabBarButtonProps,
 } from '@react-navigation/bottom-tabs';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { Ionicons } from '@expo/vector-icons';
 import {
   Animated,
   Image,
-  Pressable,
   StyleSheet,
   Text,
   View,
@@ -19,9 +17,17 @@ import HomeScreen from './src/screens/HomeScreen';
 import ScanScreen from './src/screens/ScanScreen';
 import HistoryScreen from './src/screens/HistoryScreen';
 import HistoryDetailScreen from './src/screens/HistoryDetailScreen';
+import DetailedReportScreen from './src/screens/DetailedReportScreen';
 import ProfileScreen from './src/screens/ProfileScreen';
 import CallManufacturerScreen from './src/screens/CallManufacturerScreen';
 import ActiveCallScreen from './src/screens/ActiveCallScreen';
+import OnboardingScreen from './src/screens/OnboardingScreen';
+import LoginScreen from './src/screens/LoginScreen';
+import RegisterScreen from './src/screens/RegisterScreen';
+import FoodIntelligenceScreen from './src/screens/FoodIntelligenceScreen';
+import FoodTabBar from './src/components/FoodTabBar';
+import { useAppData } from './src/context/AppContext';
+import { useAuth } from './src/context/AuthContext';
 import { theme } from './src/theme/theme';
 import type {
   HistoryStackParamList,
@@ -109,59 +115,15 @@ function HistoryStackScreen() {
   );
 }
 
-function TabBarButton(props: BottomTabBarButtonProps) {
-  const pressableProps = { ...props };
-  delete pressableProps.href;
-  delete pressableProps.pressColor;
-  delete pressableProps.pressOpacity;
-  delete pressableProps.hoverEffect;
-  delete pressableProps.android_ripple;
-
-  return <Pressable {...pressableProps} />;
-}
-
 function MainTabs() {
   return (
     <Tab.Navigator
-      screenOptions={({ route }) => ({
-        tabBarActiveTintColor: theme.colors.primary,
-        tabBarInactiveTintColor: theme.colors.onSurfaceVariant,
-        tabBarButton: TabBarButton,
-        tabBarStyle: {
-          backgroundColor: theme.colors.surface,
-          borderTopColor: theme.colors.outline,
-          borderTopWidth: 1,
-          elevation: 0,
-          paddingTop: 7,
-          minHeight: 62,
-        },
-        tabBarLabelStyle: {
-          fontSize: 11,
-          fontWeight: '600',
-        },
+      tabBar={(props) => <FoodTabBar {...props} />}
+      screenOptions={{
         headerStyle: { backgroundColor: theme.colors.surface },
         headerShadowVisible: false,
         headerTintColor: theme.colors.onSurface,
-        tabBarIcon: ({ focused, color, size }) => {
-          const icons: Record<
-            keyof RootTabParamList,
-            keyof typeof Ionicons.glyphMap
-          > = {
-            Home: focused ? 'home' : 'home-outline',
-            Scan: focused ? 'camera' : 'camera-outline',
-            History: focused ? 'time' : 'time-outline',
-            Profile: focused ? 'person' : 'person-outline',
-          };
-          return (
-            <Ionicons
-              name={icons[route.name]}
-              size={size}
-              color={color}
-              accessible={false}
-            />
-          );
-        },
-      })}
+      }}
     >
       <Tab.Screen
         name="Home"
@@ -169,14 +131,19 @@ function MainTabs() {
         options={{ headerShown: false }}
       />
       <Tab.Screen
+        name="History"
+        component={HistoryStackScreen}
+        options={{ headerShown: false, title: 'History' }}
+      />
+      <Tab.Screen
         name="Scan"
         component={ScanStackScreen}
         options={{ headerShown: false, title: 'Scan' }}
       />
       <Tab.Screen
-        name="History"
-        component={HistoryStackScreen}
-        options={{ headerShown: false, title: 'History' }}
+        name="Community"
+        component={FoodIntelligenceScreen}
+        options={{ headerShown: false, title: 'Community' }}
       />
       <Tab.Screen
         name="Profile"
@@ -195,9 +162,22 @@ function MainTabs() {
   );
 }
 
+function BootScreen() {
+  return <View style={{ flex: 1, backgroundColor: theme.colors.background }} />;
+}
+
 export default function App() {
-  const [showSplash, setShowSplash] = React.useState(true);
+  const { isLoaded } = useAppData();
+  const { isAuthLoaded, user, hasCompletedOnboarding, isAccountProfileLoaded } =
+    useAuth();
+  const [splashAnimationDone, setSplashAnimationDone] =
+    React.useState(false);
   const splashOpacity = React.useRef(new Animated.Value(1)).current;
+  const splashVisible =
+    !splashAnimationDone ||
+    !isLoaded ||
+    !isAuthLoaded ||
+    (!!user && !isAccountProfileLoaded);
 
   React.useEffect(() => {
     const timer = setTimeout(() => {
@@ -205,7 +185,7 @@ export default function App() {
         toValue: 0,
         duration: 420,
         useNativeDriver: true,
-      }).start(() => setShowSplash(false));
+      }).start(() => setSplashAnimationDone(true));
     }, 950);
     return () => clearTimeout(timer);
   }, [splashOpacity]);
@@ -221,28 +201,62 @@ export default function App() {
             headerTintColor: theme.colors.onSurface,
           }}
         >
-          <RootStack.Screen
-            name="MainTabs"
-            component={MainTabs}
-            options={{ headerShown: false }}
-          />
-          <RootStack.Screen
-            name="CallManufacturer"
-            component={CallManufacturerScreen}
-            options={{ title: 'Call Manufacturer' }}
-          />
-          <RootStack.Screen
-            name="ActiveCall"
-            component={ActiveCallScreen}
-            options={{
-              title: 'Live AI Call',
-              headerBackVisible: false,
-            }}
-          />
+          {!isLoaded || !isAuthLoaded || (!!user && !isAccountProfileLoaded) ? (
+            <RootStack.Screen
+              name="Boot"
+              component={BootScreen}
+              options={{ headerShown: false }}
+            />
+          ) : !user ? (
+            <>
+              <RootStack.Screen
+                name="Login"
+                component={LoginScreen}
+                options={{ headerShown: false }}
+              />
+              <RootStack.Screen
+                name="Register"
+                component={RegisterScreen}
+                options={{ headerShown: false }}
+              />
+            </>
+          ) : !hasCompletedOnboarding ? (
+            <RootStack.Screen
+              name="Onboarding"
+              component={OnboardingScreen}
+              options={{ headerShown: false }}
+            />
+          ) : (
+            <>
+              <RootStack.Screen
+                name="MainTabs"
+                component={MainTabs}
+                options={{ headerShown: false }}
+              />
+              <RootStack.Screen
+                name="DetailedReport"
+                component={DetailedReportScreen}
+                options={{ title: 'Detailed Report' }}
+              />
+              <RootStack.Screen
+                name="CallManufacturer"
+                component={CallManufacturerScreen}
+                options={{ title: 'Call Manufacturer' }}
+              />
+              <RootStack.Screen
+                name="ActiveCall"
+                component={ActiveCallScreen}
+                options={{
+                  title: 'Live AI Call',
+                  headerBackVisible: false,
+                }}
+              />
+            </>
+          )}
         </RootStack.Navigator>
       </NavigationContainer>
 
-      {showSplash && (
+      {splashVisible && (
         <Animated.View
           style={[styles.splashOverlay, { opacity: splashOpacity }]}
           pointerEvents="none"

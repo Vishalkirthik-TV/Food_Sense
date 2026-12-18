@@ -6,12 +6,19 @@ import {
   Text,
   View,
 } from 'react-native';
-import type { NativeStackScreenProps } from '@react-navigation/native-stack';
+import { useNavigation } from '@react-navigation/native';
+import type {
+  NativeStackNavigationProp,
+  NativeStackScreenProps,
+} from '@react-navigation/native-stack';
 import { Ionicons } from '@expo/vector-icons';
 
 import { useAppData, type ScanRecord } from '../context/AppContext';
 import { theme } from '../theme/theme';
-import type { HistoryStackParamList } from '../navigation/types';
+import type {
+  HistoryStackParamList,
+  RootStackParamList,
+} from '../navigation/types';
 import ConfirmationModal from './ConfirmationModal';
 
 type Props = NativeStackScreenProps<HistoryStackParamList, 'HistoryList'>;
@@ -55,6 +62,8 @@ function formatDate(timestamp: number): string {
 
 export default function HistoryScreen({ navigation }: Props) {
   const { history, stats, clearHistory } = useAppData();
+  const rootNavigation =
+    useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const [clearConfirmationVisible, setClearConfirmationVisible] =
     React.useState(false);
 
@@ -158,6 +167,43 @@ export default function HistoryScreen({ navigation }: Props) {
               </Text>
             )}
           </View>
+        )}
+        {item.detailedReport ? (
+          <View style={styles.reportReady}>
+            <Ionicons
+              name="document-text"
+              size={13}
+              color={theme.colors.secondary}
+              accessible={false}
+            />
+            <Text style={styles.reportReadyText}>Detailed report ready</Text>
+          </View>
+        ) : (
+          <Pressable
+            onPress={() =>
+              rootNavigation.navigate('DetailedReport', { scanId: item.id })
+            }
+            style={({ pressed }) => [
+              styles.reportButton,
+              pressed && styles.pressed,
+            ]}
+            accessibilityRole="button"
+            accessibilityLabel="Get detailed report for this scan"
+          >
+            <Ionicons
+              name="sparkles"
+              size={14}
+              color={theme.colors.primary}
+              accessible={false}
+            />
+            <Text style={styles.reportButtonText}>Get detailed report</Text>
+            <Ionicons
+              name="chevron-forward"
+              size={14}
+              color={theme.colors.primary}
+              accessible={false}
+            />
+          </Pressable>
         )}
       </>
     </Pressable>
@@ -448,6 +494,40 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: '700',
     color: theme.colors.onSurfaceVariant,
+  },
+  reportButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    minHeight: 40,
+    marginTop: 11,
+    paddingHorizontal: 12,
+    borderRadius: 12,
+    backgroundColor: theme.colors.primaryContainer,
+  },
+  reportButtonText: {
+    flex: 1,
+    fontSize: 12.5,
+    fontWeight: '800',
+    color: theme.colors.primary,
+    textAlign: 'center',
+  },
+  reportReady: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginTop: 11,
+    alignSelf: 'flex-start',
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 999,
+    backgroundColor: theme.colors.secondaryContainer,
+  },
+  reportReadyText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: theme.colors.secondary,
   },
   emptyState: { alignItems: 'center', paddingTop: 38 },
   emptyIcon: {

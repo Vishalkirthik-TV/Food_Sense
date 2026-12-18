@@ -8,8 +8,14 @@
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {
+    "@types/jsonwebtoken": "^9.0.10",
     "@types/node": "^22.0.0",
     "@vercel/node": "^4.0.0",
     "typescript": "^5.7.0"
+  },
+  "dependencies": {
+    "bcryptjs": "^3.0.3",
+    "jsonwebtoken": "^9.0.3",
+    "mongodb": "^7.10.1"
   }
 }

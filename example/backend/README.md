@@ -47,3 +47,18 @@ Copy your deployed Vercel URL (e.g. `https://your-backend.vercel.app`) and eithe
 - `POST /api/calls/start` — Starts an outbound Vapi call with allergen report prompt & `monitorPlan`.
 - `GET /api/calls/:id` — Returns live status, transcript messages, `controlUrl`, and summary.
 - `POST /api/calls/:id/control` — Executes `guide` (`add-message`), `say`, `takeover` (`transfer` to your phone), or `end` (`end-call`).
+- `POST /api/detailed-report?action=research-start` — Creates a research job for a scan + allergy profile and returns its `jobId`.
+- `GET /api/detailed-report?id=:jobId` — Advances the job one step and returns real-time stage progress, collected evidence, validation and (when finished) the report.
+- `POST /api/detailed-report` — Direct one-shot Gemini report (legacy path used by older clients).
+
+## Research pipeline
+
+The detailed-report flow is a staged job so the mobile UI can show real-time progress:
+
+1. **Open Food Facts** – structured product, ingredient and allergen/trace data.
+2. **Tavily** – web research with citations.
+3. **Firecrawl Agent** – deep investigation of official statements, shared-line warnings and recalls.
+4. **Cross-validation** – ingredient/allergen matching against the user's profile, conflict and uncertainty detection.
+5. **AI report** – Gemini first, OpenRouter free multimodal models as fallback, then a rule-based report that never declares food safe when evidence is insufficient.
+
+Each source's evidence is cached in MongoDB (`researchEvidenceCache`) keyed by barcode/product, and job progress is stored in `researchJobs`, so retries resume instead of repeating requests. Missing `TAVILY_API_KEY` / `FIRECRAWL_API_KEY` / `OPENROUTER_API_KEY` degrade gracefully: that source is skipped and the report notes the lower evidence quality.

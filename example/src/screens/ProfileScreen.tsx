@@ -1,10 +1,19 @@
 import React, { useState } from 'react';
-import { Image, ScrollView, StyleSheet, Text, View } from 'react-native';
+import {
+  Alert,
+  Image,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TouchableOpacity,
+  View,
+} from 'react-native';
 import { Button, Chip, Surface, TextInput } from 'react-native-paper';
 import { Ionicons } from '@expo/vector-icons';
 
 import AllergenIcon from '../components/AllergenIcon';
 import { useAppData } from '../context/AppContext';
+import { useAuth } from '../context/AuthContext';
 import { ALLERGEN_DATABASE } from '../services/allergenDatabase';
 import { theme } from '../theme/theme';
 
@@ -60,10 +69,24 @@ export default function ProfileScreen() {
     profileGaps,
   } = useAppData();
 
+  const { user: authUser, signOut, updateAccount, profileSyncState } =
+    useAuth();
+
   const [customName, setCustomName] = useState('');
   const [contactName, setContactName] = useState('');
   const [contactPhone, setContactPhone] = useState('');
   const [contactRelationship, setContactRelationship] = useState('Family');
+  const [firstNameInput, setFirstNameInput] = useState(
+    authUser?.firstName ?? ''
+  );
+  const [lastNameInput, setLastNameInput] = useState(authUser?.lastName ?? '');
+  const [savingAccount, setSavingAccount] = useState(false);
+  const [accountSaved, setAccountSaved] = useState(false);
+
+  React.useEffect(() => {
+    setFirstNameInput(authUser?.firstName ?? '');
+    setLastNameInput(authUser?.lastName ?? '');
+  }, [authUser?.firstName, authUser?.lastName]);
 
   const commonAllergies = ALLERGEN_DATABASE.map((category) => category.name);
   const customAllergies = allergies.filter(
@@ -71,8 +94,14 @@ export default function ProfileScreen() {
   );
   const profileCompletion = Math.round(((4 - profileGaps.length) / 4) * 100);
   const nameForDisplay = displayName.trim().replace(/^"(.*)"$/, '$1');
+  const accountName = [authUser?.firstName, authUser?.lastName]
+    .filter(Boolean)
+    .join(' ')
+    .trim();
+  // The signed-in account is the source of truth; local data is only a fallback.
+  const heroName = accountName || nameForDisplay;
   const initials =
-    nameForDisplay
+    heroName
       .split(/\s+/)
       .slice(0, 2)
       .map((part) => part.charAt(0).toUpperCase())
@@ -97,6 +126,27 @@ export default function ProfileScreen() {
     setContactRelationship('Family');
   };
 
+  const handleSaveAccount = async () => {
+    const firstName = firstNameInput.trim();
+    const lastName = lastNameInput.trim();
+    if (!firstName || !lastName) return;
+
+    setSavingAccount(true);
+    try {
+      await updateAccount({ firstName, lastName });
+      setDisplayName(`${firstName} ${lastName}`);
+      setAccountSaved(true);
+      setTimeout(() => setAccountSaved(false), 2500);
+    } catch (error) {
+      Alert.alert(
+        'Could not save your account',
+        error instanceof Error ? error.message : 'Please try again.'
+      );
+    } finally {
+      setSavingAccount(false);
+    }
+  };
+
   return (
     <ScrollView
       style={styles.container}
@@ -117,8 +167,8 @@ export default function ProfileScreen() {
         </View>
         <Text style={styles.introTitle}>Food safety,{'\n'}made personal.</Text>
         <Text style={styles.introSubtitle}>
-          Your details stay on this device and help make every scan more
-          personal.
+          Your account keeps your allergy profile in sync and ready for every
+          scan.
         </Text>
       </View>
 
@@ -129,8 +179,13 @@ export default function ProfileScreen() {
           </View>
           <View style={styles.heroCopy}>
             <Text style={styles.heroTitle} numberOfLines={1}>
-              {nameForDisplay || 'Your profile'}
+              {heroName || 'Your profile'}
             </Text>
+            {!!authUser?.email && (
+              <Text style={styles.heroEmail} numberOfLines={1}>
+                {authUser.email}
+              </Text>
+            )}
             <View style={styles.heroMetaRow}>
               <Ionicons
                 name="leaf-outline"
@@ -170,20 +225,20 @@ export default function ProfileScreen() {
         </Text>
       </Surface>
 
-      {/* Display name */}
+      {/* Account identity */}
       <SectionHeading
         icon="person-outline"
         title="About you"
-        description="How FoodSense personalizes your experience"
+        description="Your signed-in account details"
       />
       <Surface style={styles.card}>
         <View style={styles.inputField}>
-          <Text style={styles.inputLabel}>Display name</Text>
+          <Text style={styles.inputLabel}>First name</Text>
           <TextInput
             {...profileInputProps}
-            accessibilityLabel="Display name"
-            value={displayName}
-            onChangeText={setDisplayName}
+            accessibilityLabel="First name"
+            value={firstNameInput}
+            onChangeText={setFirstNameInput}
             mode="outlined"
             placeholder="e.g. Alex"
             left={
@@ -196,8 +251,60 @@ export default function ProfileScreen() {
             contentStyle={styles.inputContent}
           />
         </View>
+        <View style={styles.inputField}>
+          <Text style={styles.inputLabel}>Last name</Text>
+          <TextInput
+            {...profileInputProps}
+            accessibilityLabel="Last name"
+            value={lastNameInput}
+            onChangeText={setLastNameInput}
+            mode="outlined"
+            placeholder="e.g. Carter"
+            left={
+              <TextInput.Icon
+                icon="account-outline"
+                color={theme.colors.brandEmerald}
+              />
+            }
+            style={styles.input}
+            contentStyle={styles.inputContent}
+          />
+        </View>
+        <View style={styles.inputField}>
+          <Text style={styles.inputLabel}>Email</Text>
+          <TextInput
+            {...profileInputProps}
+            accessibilityLabel="Email"
+            value={authUser?.email ?? ''}
+            editable={false}
+            mode="outlined"
+            left={
+              <TextInput.Icon
+                icon="email-outline"
+                color={theme.colors.onSurfaceVariant}
+              />
+            }
+            style={styles.input}
+            contentStyle={styles.inputContent}
+          />
+        </View>
+        <Button
+          mode="contained"
+          onPress={handleSaveAccount}
+          loading={savingAccount}
+          disabled={
+            savingAccount || !firstNameInput.trim() || !lastNameInput.trim()
+          }
+          buttonColor={theme.colors.primary}
+          textColor={theme.colors.onPrimary}
+          style={styles.accountSaveButton}
+        >
+          Save account details
+        </Button>
         <Text style={styles.hint}>
-          Used for greetings on the Home screen. Stored on this device only.
+          {accountSaved
+            ? 'Saved to your account.'
+            : 'Shown across the app. Your email is used to sign in and cannot be changed here.'}
         </Text>
       </Surface>
 
@@ -516,6 +623,84 @@ export default function ProfileScreen() {
         )}
       </Surface>
 
+      {/* Account */}
+      <SectionHeading
+        icon="person-circle-outline"
+        title="Account"
+        description="You stay signed in on this device"
+      />
+      <Surface style={styles.card}>
+        <View style={styles.accountRow}>
+          <View style={styles.accountAvatar}>
+            <Ionicons name="person" size={18} color={theme.colors.primary} />
+          </View>
+          <View style={styles.accountText}>
+            <Text style={styles.accountName}>
+              {[authUser?.firstName, authUser?.lastName]
+                .filter(Boolean)
+                .join(' ') || 'FoodSense user'}
+            </Text>
+            {!!authUser?.email && (
+              <Text style={styles.accountEmail}>{authUser.email}</Text>
+            )}
+          </View>
+        </View>
+        <View style={styles.syncRow}>
+          <Ionicons
+            name={
+              profileSyncState === 'saving'
+                ? 'cloud-upload-outline'
+                : profileSyncState === 'error'
+                  ? 'cloud-offline-outline'
+                  : 'cloud-done-outline'
+            }
+            size={14}
+            color={
+              profileSyncState === 'error'
+                ? theme.colors.error
+                : theme.colors.primary
+            }
+          />
+          <Text
+            style={[
+              styles.syncText,
+              profileSyncState === 'error' && styles.syncTextError,
+            ]}
+          >
+            {profileSyncState === 'saving'
+              ? 'Saving changes...'
+              : profileSyncState === 'error'
+                ? 'Could not save changes - will retry on next edit'
+                : 'All changes already saved'}
+          </Text>
+        </View>
+        <TouchableOpacity
+          style={styles.signOutButton}
+          activeOpacity={0.8}
+          onPress={() =>
+            Alert.alert('Sign out?', 'You can sign back in any time.', [
+              { text: 'Cancel', style: 'cancel' },
+              {
+                text: 'Sign out',
+                style: 'destructive',
+                onPress: () => {
+                  void signOut();
+                },
+              },
+            ])
+          }
+          accessibilityRole="button"
+          accessibilityLabel="Sign out"
+        >
+          <Ionicons
+            name="log-out-outline"
+            size={18}
+            color={theme.colors.error}
+          />
+          <Text style={styles.signOutText}>Sign out</Text>
+        </TouchableOpacity>
+      </Surface>
+
       {/* About */}
       <SectionHeading
         icon="lock-closed-outline"
@@ -530,10 +715,10 @@ export default function ProfileScreen() {
             color={theme.colors.primary}
           />
           <View style={styles.aboutText}>
-            <Text style={styles.aboutTitle}>100% on-device</Text>
+            <Text style={styles.aboutTitle}>On-device by default</Text>
             <Text style={styles.hint}>
-              OCR, allergen detection, profile and history stay on your phone.
-              No account, no server.
+              OCR, allergen detection, profile and scan history stay on your
+              phone. Your account email is only used to sign you in.
             </Text>
           </View>
         </View>
@@ -660,6 +845,11 @@ const styles = StyleSheet.create({
     letterSpacing: -0.3,
     color: theme.colors.onSurface,
   },
+  heroEmail: {
+    fontSize: 12.5,
+    color: theme.colors.onSurfaceVariant,
+    marginTop: 2,
+  },
   heroSubtitle: {
     fontSize: 12,
     lineHeight: 17,
@@ -770,6 +960,10 @@ const styles = StyleSheet.create({
   inputField: {
     gap: 7,
   },
+  accountSaveButton: {
+    marginTop: 14,
+    borderRadius: 14,
+  },
   inputLabel: {
     marginLeft: 3,
     color: theme.colors.secondary,
@@ -865,6 +1059,55 @@ const styles = StyleSheet.create({
   },
   addRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   addInput: { flex: 1 },
+  accountRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  accountAvatar: {
+    width: 40,
+    height: 40,
+    borderRadius: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: theme.colors.primaryContainer,
+  },
+  accountText: { flex: 1 },
+  accountName: {
+    fontSize: 15,
+    fontWeight: '800',
+    color: theme.colors.onSurface,
+  },
+  accountEmail: {
+    fontSize: 12.5,
+    color: theme.colors.onSurfaceVariant,
+    marginTop: 2,
+  },
+  syncRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginTop: 12,
+  },
+  syncText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: theme.colors.primary,
+  },
+  syncTextError: {
+    color: theme.colors.error,
+  },
+  signOutButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    marginTop: 14,
+    paddingVertical: 11,
+    borderRadius: 14,
+    backgroundColor: theme.colors.errorContainer,
+  },
+  signOutText: {
+    color: theme.colors.error,
+    fontSize: 14,
+    fontWeight: '800',
+  },
   aboutRow: {
     flexDirection: 'row',
     alignItems: 'flex-start',

@@ -5,6 +5,8 @@ import type {
   CallTranscriptEntry,
   ReportIssueType,
 } from '../services/manufacturerCallService';
+import type { DetailedReport } from '../services/detailedReportService';
+import type { AccountProfile } from '../services/authService';
 
 export type ManufacturerCallRecord = {
   id: string;
@@ -43,6 +45,8 @@ export type ScanRecord = {
   capturedImageUri?: string;
   /** Barcode scans: every allergen the product declares (not just yours) */
   productAllergens?: string[];
+  /** AI-generated detailed report, persisted with the scan */
+  detailedReport?: DetailedReport;
 };
 
 export type EmergencyContact = {
@@ -82,7 +86,8 @@ type AppData = {
   addCustomAllergy: (name: string) => void;
   removeCustomAllergy: (name: string) => void;
   history: ScanRecord[];
-  addScan: (record: Omit<ScanRecord, 'id' | 'timestamp'>) => void;
+  addScan: (record: Omit<ScanRecord, 'id' | 'timestamp'>) => string;
+  attachDetailedReport: (scanId: string, report: DetailedReport) => void;
   removeScan: (id: string) => void;
   clearHistory: () => void;
   manufacturerCalls: ManufacturerCallRecord[];
@@ -93,6 +98,10 @@ type AppData = {
   setCallApiBaseUrl: (url: string) => void;
   userPhone: string;
   setUserPhone: (phone: string) => void;
+  /** Replace local profile data with the signed-in account's stored profile. */
+  hydrateFromAccount: (
+    account: AccountProfile & { displayName?: string }
+  ) => void;
   stats: ScanStats;
   /** Human-readable labels of the profile pieces that are still missing */
   profileGaps: string[];
@@ -296,11 +305,24 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
 
   const addScan = React.useCallback(
     (record: Omit<ScanRecord, 'id' | 'timestamp'>) => {
+      const id = `${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
+      const entry: ScanRecord = { ...record, id, timestamp: Date.now() };
       setHistory((prev) => {
-        const next = [
-          { ...record, id: `${Date.now()}`, timestamp: Date.now() },
-          ...prev,
-        ].slice(0, 100); // keep the last 100 scans
+        const next = [entry, ...prev].slice(0, 100); // keep the last 100 scans
+        persist(KEYS.history, next);
+        return next;
+      });
+      return id;
+    },
+    [persist]
+  );
+
+  const attachDetailedReport = React.useCallback(
+    (scanId: string, report: DetailedReport) => {
+      setHistory((prev) => {
+        const next = prev.map((record) =>
+          record.id === scanId ? { ...record, detailedReport: report } : record
+        );
         persist(KEYS.history, next);
         return next;
       });
@@ -360,6 +382,30 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
     [persist]
   );
 
+  // Replaces the local profile with the signed-in account's stored data.
+  const hydrateFromAccount = React.useCallback(
+    (account: AccountProfile & { displayName?: string }) => {
+      if (account.displayName !== undefined) {
+        setDisplayNameState(account.displayName);
+        persist(KEYS.name, account.displayName.trim());
+      }
+
+      setAllergies(account.allergies);
+      persist(KEYS.allergies, account.allergies);
+
+      const contacts = account.emergencyContacts.map((contact, index) => ({
+        ...contact,
+        id: `account-${index}-${contact.name.toLowerCase()}`,
+      }));
+      setEmergencyContacts(contacts);
+      persist(KEYS.contacts, contacts);
+
+      setProfile(account.profileDetails);
+      persist(KEYS.profile, account.profileDetails);
+    },
+    [persist]
+  );
+
   const stats = React.useMemo<ScanStats>(
     () => ({
       totalScans: history.length,
@@ -394,6 +440,7 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
       removeCustomAllergy,
       history,
       addScan,
+      attachDetailedReport,
       removeScan,
       clearHistory,
       manufacturerCalls,
@@ -402,6 +449,7 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
       setCallApiBaseUrl,
       userPhone,
       setUserPhone,
+      hydrateFromAccount,
       stats,
       profileGaps,
     }),
@@ -420,6 +468,7 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
       removeCustomAllergy,
       history,
       addScan,
+      attachDetailedReport,
       removeScan,
       clearHistory,
       manufacturerCalls,
@@ -428,6 +477,7 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
       setCallApiBaseUrl,
       userPhone,
       setUserPhone,
+      hydrateFromAccount,
       stats,
       profileGaps,
     ]

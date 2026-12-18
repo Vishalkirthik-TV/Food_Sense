@@ -42,3 +42,6 @@ yarn-error.*
 # generated native folders
 /ios
 /android
+
+# Old Repo
+/OLD_FOODSENSE_REPO

@@ -446,6 +446,38 @@ const HomeScreen: React.FC<Props> = ({ navigation }: Props) => {
           </View>
         </View>
 
+        <View style={styles.intelSection}>
+          <TouchableOpacity
+            style={styles.intelCard}
+            onPress={() => navigation.navigate('Community')}
+            activeOpacity={0.85}
+            accessibilityRole="button"
+            accessibilityLabel="Open the Food Intelligence Graph"
+          >
+            <View style={styles.intelIcon}>
+              <Ionicons
+                name="git-network-outline"
+                size={22}
+                color={theme.colors.primary}
+                accessible={false}
+              />
+            </View>
+            <View style={styles.intelCopy}>
+              <Text style={styles.intelTitle}>Food Intelligence Graph</Text>
+              <Text style={styles.intelSubtitle} numberOfLines={2}>
+                Explore how products, ingredients, allergens and reactions
+                connect - and add your own reports.
+              </Text>
+            </View>
+            <Ionicons
+              name="chevron-forward"
+              size={19}
+              color={theme.colors.onSurfaceVariant}
+              accessible={false}
+            />
+          </TouchableOpacity>
+        </View>
+
         {latestScan && (
           <View style={styles.recentSection}>
             <View style={styles.sectionHeadingRow}>
@@ -1075,6 +1107,43 @@ const styles = StyleSheet.create({
   setupSection: {
     paddingHorizontal: 22,
     marginBottom: 24,
+  },
+  intelSection: {
+    paddingHorizontal: 22,
+    marginBottom: 20,
+  },
+  intelCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    padding: 14,
+    borderRadius: 20,
+    backgroundColor: theme.colors.surface,
+    borderWidth: 1,
+    borderColor: theme.colors.outlineVariant,
+    ...theme.shadows.sm,
+  },
+  intelIcon: {
+    width: 42,
+    height: 42,
+    borderRadius: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: theme.colors.primaryContainer,
+  },
+  intelCopy: {
+    flex: 1,
+  },
+  intelTitle: {
+    fontSize: 14.5,
+    fontWeight: '800',
+    color: theme.colors.onSurface,
+  },
+  intelSubtitle: {
+    fontSize: 11.5,
+    lineHeight: 16,
+    color: theme.colors.onSurfaceVariant,
+    marginTop: 2,
   },
   setupCard: {
     paddingHorizontal: 14,

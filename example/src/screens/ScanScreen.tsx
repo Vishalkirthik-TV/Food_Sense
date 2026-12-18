@@ -18,6 +18,7 @@ import {
   Text,
   TextInput,
   TouchableOpacity,
+  Vibration,
   View,
 } from 'react-native';
 import {
@@ -48,7 +49,11 @@ import { Ionicons } from '@expo/vector-icons';
 
 import { theme } from '../theme/theme';
 import { useAppData } from '../context/AppContext';
+import ScanVerdictModal, {
+  type ScanVerdict,
+} from '../components/ScanVerdictModal';
 import { detectAllergens, isAllergenic } from '../services/allergenDatabase';
+import { vibrateAllergenAlert } from '../services/alertFeedback';
 import ProductDatabaseService, {
   BarcodeConnectionError,
   type ProductInfo,
@@ -108,6 +113,15 @@ type ProductResult = {
   barcode: string;
   matching: string[];
   risk: 'high' | 'medium' | 'low' | 'unknown';
+  scanId: string;
+};
+
+type LabelAnalysis = {
+  riskLevel: 'high' | 'medium' | 'low';
+  allergens: string[];
+  ingredients: string[];
+  primaryIngredient?: string;
+  severity?: 'high' | 'medium' | 'low';
 };
 
 /** A single OCR word, slimmed for crossing the worklet → JS bridge. */
@@ -223,6 +237,9 @@ export default function ScanScreen() {
     string | undefined
   >();
   const [result, setResult] = useState<ProductResult | null>(null);
+  const [labelVerdict, setLabelVerdict] = useState<
+    (ScanVerdict & { scanId: string }) | null
+  >(null);
   const [isLoadingBarcode, setIsLoadingBarcode] = useState(false);
   const [barcodeFailure, setBarcodeFailure] = useState<{
     barcode: string;
@@ -238,7 +255,7 @@ export default function ScanScreen() {
     focused: true,
   });
   guard.current.mode = scanMode;
-  guard.current.resultOpen = result !== null;
+  guard.current.resultOpen = result !== null || labelVerdict !== null;
   guard.current.focused = isFocused;
 
   const wordCount = useMemo(
@@ -256,14 +273,43 @@ export default function ScanScreen() {
 
   const { scanText, translate } = useTranslate(translatorOptions);
 
-  // Beep (foodsafe-style alert sound)
-  const beepPlayer = useAudioPlayer(require('../../assets/beep.mp3'));
-  const playBeep = useCallback(() => {
-    beepPlayer
-      .seekTo(0)
-      .then(() => beepPlayer.play())
-      .catch((error) => console.error('Beep error:', error));
-  }, [beepPlayer]);
+  // Allergen alert: urgent tone + strong vibration (repeated for high risk)
+  const alertPlayer = useAudioPlayer(require('../../assets/allergen-alert.wav'));
+  const lastAlertAtRef = useRef(0);
+  const alertTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const playAllergenAlert = useCallback(
+    (severity: 'high' | 'medium') => {
+      const now = Date.now();
+      // Cooldown so overlapping detections don't pile up sounds.
+      if (now - lastAlertAtRef.current < 1800) return;
+      lastAlertAtRef.current = now;
+
+      vibrateAllergenAlert(severity);
+
+      const playTone = () => {
+        alertPlayer
+          .seekTo(0)
+          .then(() => alertPlayer.play())
+          .catch((error) => console.error('Alert sound error:', error));
+      };
+      playTone();
+
+      if (alertTimerRef.current) clearTimeout(alertTimerRef.current);
+      if (severity === 'high') {
+        // Second alarm pulse for high-risk detections (the tone is ~0.95s).
+        alertTimerRef.current = setTimeout(playTone, 1000);
+      }
+    },
+    [alertPlayer]
+  );
+
+  React.useEffect(
+    () => () => {
+      if (alertTimerRef.current) clearTimeout(alertTimerRef.current);
+      Vibration.cancel();
+    },
+    []
+  );
 
   React.useEffect(() => {
     if (!hasPermission) requestPermission();
@@ -381,7 +427,7 @@ export default function ScanScreen() {
   });
 
   // ---- Inline analysis (continuous — no popup, results render in the panel) ----
-  const analysis = useMemo(() => {
+  const analysis = useMemo<LabelAnalysis | null>(() => {
     if (!liveText || allergies.length === 0) return null;
     const ingredients = parseIngredients(liveText);
     if (ingredients.length === 0) return null;
@@ -404,6 +450,8 @@ export default function ScanScreen() {
         'high' | 'medium',
       allergens: [...new Set(matches.map((m) => m.allergen))],
       ingredients,
+      primaryIngredient: worst.ingredient,
+      severity: worst.severity,
     };
   }, [liveText, allergies]);
 
@@ -505,6 +553,7 @@ export default function ScanScreen() {
       sessionRef.current = { recordedRank: 0, alertKey: '' };
       return;
     }
+    if (labelVerdict) return;
     if (!analysis || wordCount < MIN_WORDS_FOR_MANUAL) return;
 
     const rank =
@@ -522,7 +571,7 @@ export default function ScanScreen() {
     const alertKey = rank >= 2 ? analysis.allergens.join('|') : '';
     if (alertKey && alertKey !== sessionRef.current.alertKey) {
       sessionRef.current.alertKey = alertKey;
-      playBeep();
+      playAllergenAlert(analysis.riskLevel === 'high' ? 'high' : 'medium');
     }
 
     // Record to history when the risk level for this label first (or newly) appears
@@ -530,16 +579,25 @@ export default function ScanScreen() {
       sessionRef.current.recordedRank = rank;
       if (Date.now() - lastRecordTimeRef.current > 4000) {
         lastRecordTimeRef.current = Date.now();
-        addScan({
+        const scanId = addScan({
           type: 'ingredients',
           riskLevel: analysis.riskLevel,
           allergens: analysis.allergens,
           ingredients: analysis.ingredients,
           preview: analysis.ingredients.slice(0, 8).join(', '),
         });
+        setLabelVerdict({
+          scanId,
+          kind: rank >= 2 ? 'allergen' : 'safe',
+          riskLevel: analysis.riskLevel,
+          allergens: analysis.allergens,
+          ingredients: analysis.ingredients,
+          primaryIngredient: analysis.primaryIngredient,
+          severity: analysis.severity,
+        });
       }
     }
-  }, [liveText, analysis, wordCount, playBeep, addScan]);
+  }, [liveText, analysis, wordCount, playAllergenAlert, addScan, labelVerdict]);
 
   // ---- Result / resume handling ----
   const handleCloseBarcodeResult = useCallback(() => {
@@ -549,6 +607,7 @@ export default function ScanScreen() {
 
   const handleScanAgain = useCallback(() => {
     setResult(null);
+    setLabelVerdict(null);
     setLiveText(undefined);
     setLiveOcr(null);
     setTranslatedLive(undefined);
@@ -557,10 +616,29 @@ export default function ScanScreen() {
     guard.current.lastBarcode = null;
   }, []);
 
+  const handleCloseVerdict = useCallback(() => {
+    setLabelVerdict(null);
+  }, []);
+
+  const handleVerdictScanAgain = useCallback(() => {
+    setLabelVerdict(null);
+    handleScanAgain();
+  }, [handleScanAgain]);
+
+  const handleVerdictDetailedReport = useCallback(() => {
+    const scanId = labelVerdict?.scanId;
+    setLabelVerdict(null);
+    if (!scanId) return;
+    (
+      navigation as unknown as NativeStackNavigationProp<RootStackParamList>
+    ).navigate('DetailedReport', { scanId });
+  }, [labelVerdict, navigation]);
+
   const handleSetScanMode = useCallback((mode: ScanMode) => {
     guard.current.mode = mode;
     setScanMode(mode);
     setResult(null);
+    setLabelVerdict(null);
     setLiveText(undefined);
     setLiveOcr(null);
     setTranslatedLive(undefined);
@@ -617,15 +695,7 @@ export default function ScanScreen() {
         const hasAllergens = matchingAllergens.length > 0;
         const risk = hasAllergens ? 'high' : allergyCheck.riskLevel;
 
-        setResult({
-          kind: 'product',
-          product: productInfo,
-          barcode,
-          matching: matchingAllergens,
-          risk,
-        });
-        if (hasAllergens) playBeep();
-        addScan({
+        const scanId = addScan({
           type: 'barcode',
           riskLevel: risk,
           allergens: matchingAllergens,
@@ -637,6 +707,17 @@ export default function ScanScreen() {
           productAllergens: productInfo.allergens,
           preview: `${productInfo.name} (${barcode})`,
         });
+        setResult({
+          kind: 'product',
+          product: productInfo,
+          barcode,
+          matching: matchingAllergens,
+          risk,
+          scanId,
+        });
+        if (hasAllergens) {
+          playAllergenAlert(risk === 'high' ? 'high' : 'medium');
+        }
       } catch (error) {
         if (isCurrentScan()) {
           setBarcodeFailure({
@@ -652,7 +733,7 @@ export default function ScanScreen() {
         setIsLoadingBarcode(false);
       }
     },
-    [allergies, addScan, playBeep]
+    [allergies, addScan, playAllergenAlert]
   );
 
   const barcodeOutput = useBarcodeScannerOutput({
@@ -1501,6 +1582,25 @@ export default function ScanScreen() {
 
             {result?.kind === 'product' && (
               <Button
+                mode="contained"
+                onPress={() => {
+                  const scanId = result.scanId;
+                  handleCloseBarcodeResult();
+                  (
+                    navigation as unknown as NativeStackNavigationProp<RootStackParamList>
+                  ).navigate('DetailedReport', { scanId });
+                }}
+                buttonColor={theme.colors.primary}
+                textColor="#FFFFFF"
+                style={{ marginTop: 10, width: '100%', borderRadius: 12 }}
+                icon="sparkles"
+              >
+                Get Detailed Report
+              </Button>
+            )}
+
+            {result?.kind === 'product' && (
+              <Button
                 mode="outlined"
                 onPress={() => {
                   const prod = result.product;
@@ -1530,6 +1630,14 @@ export default function ScanScreen() {
           </Surface>
         </View>
       </Modal>
+
+      {/* ---------- Ingredient verdict modal (allergen detected / safe) ---------- */}
+      <ScanVerdictModal
+        verdict={labelVerdict}
+        onClose={handleCloseVerdict}
+        onDetailedReport={handleVerdictDetailedReport}
+        onScanAgain={handleVerdictScanAgain}
+      />
 
       {/* ---------- Gemini Product Report Modal ---------- */}
       <Modal
