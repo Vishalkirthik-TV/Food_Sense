@@ -13,7 +13,9 @@ import { Ionicons } from '@expo/vector-icons';
 import { ActivityIndicator, Button, Surface } from 'react-native-paper';
 
 import { useAppData, type ScanRecord } from '../context/AppContext';
+import { useAuth } from '../context/AuthContext';
 import {
+  fetchStoredAlternatives,
   RecommendationError,
   requestAlternatives,
   type AlternativeProduct,
@@ -25,31 +27,55 @@ type Recommendation =
   | { status: 'error'; message: string }
   | { status: 'ready'; items: AlternativeProduct[]; usedFallback: boolean };
 
-const stores = [
-  { name: 'Amazon India', searchUrl: 'https://www.amazon.in/s?k=' },
-  { name: 'Flipkart', searchUrl: 'https://www.flipkart.com/search?q=' },
-  { name: 'Google', searchUrl: 'https://www.google.com/search?q=' },
-];
-
 export default function BarcodeRecommendations({
   record,
 }: {
   record: ScanRecord;
 }) {
   const { callApiBaseUrl, allergies } = useAppData();
+  const { token } = useAuth();
   const [result, setResult] = React.useState<Recommendation>({
     status: 'idle',
   });
   const [visible, setVisible] = React.useState(false);
   const pending = React.useRef(false);
 
+  const product =
+    record.product?.trim() ||
+    record.brand?.trim() ||
+    record.preview?.split(/[,.]/)[0]?.trim().slice(0, 120) ||
+    record.ingredients?.slice(0, 2).join(' ').slice(0, 120) ||
+    record.barcode?.trim() ||
+    '';
+
+  React.useEffect(() => {
+    if (!token || !record.id) return;
+    let cancelled = false;
+    fetchStoredAlternatives({
+      apiBaseUrl: callApiBaseUrl,
+      token,
+      scanId: record.id,
+    })
+      .then((items) => {
+        if (cancelled || items.length === 0 || pending.current) return;
+        setResult((prev) =>
+          prev.status === 'idle'
+            ? { status: 'ready', items, usedFallback: false }
+            : prev
+        );
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [token, record.id, callApiBaseUrl]);
+
   async function getAlternative() {
     if (pending.current) return;
-    const product = record.product?.trim();
     if (!product) {
       setResult({
         status: 'error',
-        message: 'This scan has no saved product name.',
+        message: 'This scan has no saved product name or ingredients.',
       });
       return;
     }
@@ -57,13 +83,16 @@ export default function BarcodeRecommendations({
     pending.current = true;
     setResult({ status: 'loading' });
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 30_000);
+    const timeout = setTimeout(() => controller.abort(), 40_000);
     try {
       const { items, usedFallback } = await requestAlternatives(
         {
           apiBaseUrl: callApiBaseUrl,
+          scanId: record.id,
+          token: token || undefined,
           product,
           brand: record.brand,
+          barcode: record.barcode,
           matches: record.allergens,
           userAllergies: allergies,
         },
@@ -99,20 +128,20 @@ export default function BarcodeRecommendations({
 
   return (
     <Surface style={styles.card}>
-      <Text style={styles.title}>Find safe alternatives</Text>
+      <Text style={styles.title}>Find alternate products</Text>
       <Text style={styles.copy}>
-        Uses live web search with AI to find allergen-safe alternatives and
-        direct product links.
+        Uses live web search to find real alternative products with direct
+        links. Results are saved to your account.
       </Text>
       <Button
         mode="contained"
-        icon="creation"
+        icon="swap-horizontal"
         contentStyle={styles.button}
         onPress={openRecommendations}
       >
         {result.status === 'ready'
-          ? 'View AI recommendations'
-          : 'Get AI recommendations'}
+          ? 'View Alternate Products'
+          : 'Get Alternate Product'}
       </Button>
 
       <Modal
@@ -178,8 +207,8 @@ export default function BarcodeRecommendations({
                     />
                     <Text style={[styles.copy, styles.noticeCopy]}>
                       {result.usedFallback
-                        ? 'AI is temporarily busy — here are direct allergen-free alternative links you can browse right away. Always check the package label before buying.'
-                        : 'AI found these safer alternatives via live web search. Always verify the ingredient and allergen label before buying.'}
+                        ? 'Showing alternative product pages from the Open Food Facts database. Always check the package label before buying.'
+                        : 'Found via live web search. These links point to real product pages - always verify the ingredient and allergen label before buying.'}
                     </Text>
                   </View>
                   {result.items.map((item) => (
@@ -187,7 +216,7 @@ export default function BarcodeRecommendations({
                       <Text style={styles.product}>{item.name}</Text>
                       <Text style={styles.reasonText}>{item.reason}</Text>
 
-                      {/* Primary link found by Gemini */}
+                      {/* Product link found by web search */}
                       <Pressable
                         accessibilityRole="link"
                         accessibilityLabel={`Open ${item.name} product link`}
@@ -199,7 +228,7 @@ export default function BarcodeRecommendations({
                           Linking.openURL(item.url).catch(() =>
                             Alert.alert(
                               'Couldn’t open link',
-                              'Try one of the store search links below.'
+                              'Try again or search for the product in your browser.'
                             )
                           );
                         }}
@@ -220,38 +249,6 @@ export default function BarcodeRecommendations({
                           accessible={false}
                         />
                       </Pressable>
-
-                      <View style={styles.links}>
-                        {stores.map((store) => (
-                          <Pressable
-                            key={store.name}
-                            accessibilityRole="link"
-                            accessibilityLabel={`Search for ${item.name} on ${store.name}`}
-                            style={({ pressed }) => [
-                              styles.storeLink,
-                              pressed && styles.pressed,
-                            ]}
-                            onPress={() => {
-                              Linking.openURL(
-                                store.searchUrl + encodeURIComponent(item.name)
-                              ).catch(() =>
-                                Alert.alert(
-                                  'Couldn’t open link',
-                                  'Try again or search for the product in your browser.'
-                                )
-                              );
-                            }}
-                          >
-                            <Text style={styles.linkText}>{store.name}</Text>
-                            <Ionicons
-                              name="open-outline"
-                              size={14}
-                              color={theme.colors.primary}
-                              accessible={false}
-                            />
-                          </Pressable>
-                        ))}
-                      </View>
                     </View>
                   ))}
                 </>
@@ -389,17 +386,6 @@ const styles = StyleSheet.create({
     fontSize: 13.5,
     fontWeight: '800',
   },
-  links: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  storeLink: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    minHeight: 48,
-    paddingHorizontal: 12,
-    borderRadius: 12,
-    backgroundColor: theme.colors.primaryContainer,
-  },
-  linkText: { color: theme.colors.onSurface, fontSize: 13, fontWeight: '700' },
   feedback: {
     minHeight: 100,
     justifyContent: 'center',

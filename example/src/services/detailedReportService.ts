@@ -445,3 +445,80 @@ export async function runResearchReport({
     await sleep(snapshot.busy ? 1500 : 700, signal);
   }
 }
+
+// ---- Per-user report storage in MongoDB ----
+
+export async function saveDetailedReport(input: {
+  apiBaseUrl: string;
+  token: string;
+  scanId: string;
+  report: DetailedReport;
+  product?: string;
+  barcode?: string;
+}): Promise<void> {
+  const base = normalizeBaseUrl(input.apiBaseUrl);
+  if (!base || !input.token) return;
+
+  let response: Response;
+  try {
+    response = await fetch(
+      `${base}/api/detailed-report?action=save-report`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${input.token}`,
+        },
+        body: JSON.stringify({
+          scanId: input.scanId,
+          report: input.report,
+          product: input.product,
+          barcode: input.barcode,
+        }),
+      }
+    );
+  } catch {
+    throw new DetailedReportError(
+      'Could not reach the server to save the report.'
+    );
+  }
+
+  if (!response.ok) {
+    const payload: any = await response.json().catch(() => null);
+    throw new DetailedReportError(
+      typeof payload?.error === 'string' && payload.error.trim()
+        ? payload.error.trim()
+        : `Saving the report failed (HTTP ${response.status}).`
+    );
+  }
+}
+
+export async function fetchDetailedReport(input: {
+  apiBaseUrl: string;
+  token: string;
+  scanId: string;
+}): Promise<DetailedReport | null> {
+  const base = normalizeBaseUrl(input.apiBaseUrl);
+  if (!base || !input.token) return null;
+
+  const response = await fetch(
+    `${base}/api/detailed-report?action=reports&scanId=${encodeURIComponent(
+      input.scanId
+    )}`,
+    {
+      headers: { Authorization: `Bearer ${input.token}` },
+    }
+  );
+  if (response.status === 404) return null;
+
+  const payload: any = await response.json().catch(() => null);
+  if (!response.ok) {
+    throw new DetailedReportError(
+      typeof payload?.error === 'string' && payload.error.trim()
+        ? payload.error.trim()
+        : `Loading the saved report failed (HTTP ${response.status}).`
+    );
+  }
+  if (!payload?.report) return null;
+  return normalizeReport({ report: payload.report });
+}

@@ -11,8 +11,11 @@ import { Surface } from 'react-native-paper';
 import { Ionicons } from '@expo/vector-icons';
 
 import { useAppData, type ScanRecord } from '../context/AppContext';
+import { useAuth } from '../context/AuthContext';
 import {
+  fetchDetailedReport,
   runResearchReport,
+  saveDetailedReport,
   type DetailedReport,
   type ResearchProgress,
 } from '../services/detailedReportService';
@@ -128,11 +131,13 @@ export default function DetailedReportSection({
 }) {
   const { allergies, profile, callApiBaseUrl, attachDetailedReport } =
     useAppData();
+  const { token } = useAuth();
   const [generating, setGenerating] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
   const [progress, setProgress] = React.useState<ResearchProgress | null>(null);
   const controllerRef = React.useRef<AbortController | null>(null);
   const autoStartedForRef = React.useRef<string | null>(null);
+  const cloudSyncedForRef = React.useRef<string | null>(null);
 
   React.useEffect(() => () => controllerRef.current?.abort(), []);
 
@@ -180,6 +185,18 @@ export default function DetailedReportSection({
         }
       );
       attachDetailedReport(record.id, next);
+      if (token) {
+        saveDetailedReport({
+          apiBaseUrl: callApiBaseUrl,
+          token,
+          scanId: record.id,
+          report: next,
+          product: record.product,
+          barcode: record.barcode,
+        }).catch((saveError) =>
+          console.warn('Could not save detailed report to MongoDB:', saveError)
+        );
+      }
     } catch (err) {
       if (err instanceof Error && err.name === 'AbortError') return;
       setError(
@@ -198,6 +215,7 @@ export default function DetailedReportSection({
     profile,
     attachDetailedReport,
     progress,
+    token,
   ]);
 
   React.useEffect(() => {
@@ -206,6 +224,52 @@ export default function DetailedReportSection({
     autoStartedForRef.current = record.id;
     generate();
   }, [autoGenerate, report, record.id, generate]);
+
+  // Pull a stored report from MongoDB (or backfill an older local-only one).
+  React.useEffect(() => {
+    if (!token) return;
+    const syncKey = `${record.id}|${token}`;
+    if (cloudSyncedForRef.current === syncKey) return;
+    cloudSyncedForRef.current = syncKey;
+
+    let cancelled = false;
+    (async () => {
+      try {
+        const stored = await fetchDetailedReport({
+          apiBaseUrl: callApiBaseUrl,
+          token,
+          scanId: record.id,
+        });
+        if (cancelled) return;
+        if (stored) {
+          if (!record.detailedReport) attachDetailedReport(record.id, stored);
+        } else if (record.detailedReport) {
+          await saveDetailedReport({
+            apiBaseUrl: callApiBaseUrl,
+            token,
+            scanId: record.id,
+            report: record.detailedReport,
+            product: record.product,
+            barcode: record.barcode,
+          });
+        }
+      } catch (syncError) {
+        console.warn('Could not sync detailed report with the server:', syncError);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    token,
+    record.id,
+    record.detailedReport,
+    record.product,
+    record.barcode,
+    callApiBaseUrl,
+    attachDetailedReport,
+  ]);
 
   return (
     <>

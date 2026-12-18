@@ -255,23 +255,27 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   iconCircle: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
+    width: 54,
+    height: 30,
+    borderRadius: 15,
     alignItems: 'center',
     justifyContent: 'center',
+    borderWidth: 1,
+    borderColor: 'transparent',
   },
   iconCircleActive: {
     backgroundColor: theme.colors.primaryContainer,
+    borderColor: 'rgba(0,133,77,0.16)',
   },
   label: {
-    fontSize: 10.5,
+    fontSize: 10,
     fontWeight: '600',
+    letterSpacing: 0.1,
     color: theme.colors.onSurfaceVariant,
-    marginTop: 2,
+    marginTop: 3,
   },
   labelActive: {
     color: theme.colors.primary,
-    fontWeight: '800',
+    fontWeight: '700',
   },
 });

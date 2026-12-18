@@ -10,139 +10,132 @@ export type AlternativeProduct = {
 export type AlternativesResponse = {
   items: AlternativeProduct[];
   usedFallback: boolean;
+  stored?: boolean;
 };
 
 type ProductScan = {
   apiBaseUrl: string;
+  scanId?: string;
+  token?: string;
   product: string;
   brand?: string;
+  barcode?: string;
   matches: string[];
   userAllergies?: string[];
+  refresh?: boolean;
+};
+
+type StoredRequest = {
+  apiBaseUrl: string;
+  token: string;
+  scanId: string;
 };
 
 export class RecommendationError extends Error {}
 
 const maxAlternatives = 4;
 
-export function buildLocalFallbackAlternatives(
-  product: string,
-  allergens: string[]
-): AlternativeProduct[] {
-  const uniqueAllergens = Array.from(
-    new Set(allergens.map((a) => a.trim()).filter(Boolean))
-  );
-  const allergenPrefix =
-    uniqueAllergens.length > 0
-      ? `${uniqueAllergens.slice(0, 2).join(' and ')} free`
-      : 'allergen free';
-  const labelPrefix =
-    allergenPrefix.charAt(0).toUpperCase() + allergenPrefix.slice(1);
-
-  return [
-    {
-      name: `${labelPrefix} ${product} (Amazon)`,
-      reason: `Browse ${allergenPrefix} alternatives to ${product} directly on Amazon.`,
-      url: `https://www.amazon.in/s?k=${encodeURIComponent(`${allergenPrefix} ${product}`)}`,
-      sourceLabel: 'amazon.in',
-    },
-    {
-      name: `${labelPrefix} ${product} (Flipkart)`,
-      reason: `Compare ${allergenPrefix} options for ${product} on Flipkart.`,
-      url: `https://www.flipkart.com/search?q=${encodeURIComponent(`${allergenPrefix} ${product}`)}`,
-      sourceLabel: 'flipkart.com',
-    },
-    {
-      name: `Best ${allergenPrefix} ${product} brands`,
-      reason: `Search top-rated ${allergenPrefix} brands similar to ${product}.`,
-      url: `https://www.google.com/search?q=${encodeURIComponent(`best ${allergenPrefix} ${product} brands`)}`,
-      sourceLabel: 'google.com',
-    },
-    {
-      name: `Open Food Facts: ${product} alternatives`,
-      reason: `Check verified ingredient and allergen labels on Open Food Facts.`,
-      url: `https://world.openfoodfacts.org/cgi/search.pl?search_terms=${encodeURIComponent(product)}&search_simple=1`,
-      sourceLabel: 'openfoodfacts.org',
-    },
-  ];
+function normalizeItems(raw: unknown): AlternativeProduct[] {
+  if (!Array.isArray(raw)) return [];
+  const items: AlternativeProduct[] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object') continue;
+    const item = entry as Record<string, unknown>;
+    const name = typeof item.name === 'string' ? item.name.trim() : '';
+    const url = typeof item.url === 'string' ? item.url.trim() : '';
+    if (!name || !/^https?:\/\//i.test(url)) continue;
+    items.push({
+      name: name.slice(0, 160),
+      reason:
+        typeof item.reason === 'string' && item.reason.trim()
+          ? item.reason.trim().slice(0, 240)
+          : 'Alternative found by live web search.',
+      url,
+      sourceLabel:
+        typeof item.sourceLabel === 'string' && item.sourceLabel.trim()
+          ? item.sourceLabel.trim()
+          : 'Product link',
+    });
+    if (items.length === maxAlternatives) break;
+  }
+  return items;
 }
 
 export async function requestAlternatives(
-  { apiBaseUrl, product, brand, matches, userAllergies = [] }: ProductScan,
+  {
+    apiBaseUrl,
+    scanId,
+    token,
+    product,
+    brand,
+    barcode,
+    matches,
+    userAllergies = [],
+    refresh = false,
+  }: ProductScan,
   signal: AbortSignal
 ): Promise<AlternativesResponse> {
-  const allAvoid = [...matches, ...userAllergies];
   const base = normalizeBaseUrl(apiBaseUrl);
   if (!base) {
-    return {
-      items: buildLocalFallbackAlternatives(product, allAvoid),
-      usedFallback: true,
-    };
+    throw new RecommendationError(
+      'Connect the app to your FoodSense backend to find alternate products.'
+    );
   }
 
-  try {
-    const response = await fetch(`${base}/api/recommendations`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      signal,
-      body: JSON.stringify({
-        product: product.trim().slice(0, 200),
-        brand: brand?.trim().slice(0, 120) ?? '',
-        matches: matches
-          .map((name) => name.trim().slice(0, 80))
-          .filter(Boolean)
-          .slice(0, 20),
-        userAllergies: userAllergies
-          .map((name) => name.trim().slice(0, 80))
-          .filter(Boolean)
-          .slice(0, 20),
-      }),
-    });
+  const response = await fetch(`${base}/api/recommendations`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
+    signal,
+    body: JSON.stringify({
+      scanId: scanId?.slice(0, 120) ?? '',
+      product: product.trim().slice(0, 200),
+      brand: brand?.trim().slice(0, 120) ?? '',
+      barcode: barcode?.trim().slice(0, 80) ?? '',
+      matches: matches
+        .map((name) => name.trim().slice(0, 80))
+        .filter(Boolean)
+        .slice(0, 20),
+      userAllergies: userAllergies
+        .map((name) => name.trim().slice(0, 80))
+        .filter(Boolean)
+        .slice(0, 20),
+      refresh,
+    }),
+  });
 
-    const payload: any = await response.json().catch(() => null);
-    if (!response.ok) {
-      // Never dead-end on 429 / rate limit / backend hiccup — return direct alternative links!
-      return {
-        items: buildLocalFallbackAlternatives(product, allAvoid),
-        usedFallback: true,
-      };
-    }
-
-    if (Array.isArray(payload?.alternatives) && payload.alternatives.length > 0) {
-      const items: AlternativeProduct[] = [];
-      for (const raw of payload.alternatives) {
-        if (!raw || typeof raw.name !== 'string' || !raw.name.trim()) continue;
-        const name = raw.name.trim();
-        const url =
-          typeof raw.url === 'string' && /^https?:\/\//i.test(raw.url.trim())
-            ? raw.url.trim()
-            : `https://www.google.com/search?q=${encodeURIComponent(name)}`;
-        items.push({
-          name,
-          reason:
-            typeof raw.reason === 'string' && raw.reason.trim()
-              ? raw.reason.trim()
-              : 'Allergy-friendly alternative.',
-          url,
-          sourceLabel:
-            typeof raw.sourceLabel === 'string' && raw.sourceLabel.trim()
-              ? raw.sourceLabel.trim()
-              : 'Product link',
-        });
-        if (items.length === maxAlternatives) break;
-      }
-      if (items.length > 0) {
-        return { items, usedFallback: Boolean(payload?.fallback) };
-      }
-    }
-
-    return {
-      items: buildLocalFallbackAlternatives(product, allAvoid),
-      usedFallback: true,
-    };
-  } catch {
-    return {
-      items: buildLocalFallbackAlternatives(product, allAvoid),
-      usedFallback: true,
-    };
+  const payload: any = await response.json().catch(() => null);
+  if (!response.ok) {
+    throw new RecommendationError(
+      typeof payload?.error === 'string' && payload.error.trim()
+        ? payload.error.trim()
+        : `Could not find alternate products (HTTP ${response.status}).`
+    );
   }
+
+  return {
+    items: normalizeItems(payload?.alternatives),
+    usedFallback: Boolean(payload?.fallback),
+    stored: Boolean(payload?.stored),
+  };
+}
+
+export async function fetchStoredAlternatives({
+  apiBaseUrl,
+  token,
+  scanId,
+}: StoredRequest): Promise<AlternativeProduct[]> {
+  const base = normalizeBaseUrl(apiBaseUrl);
+  if (!base || !token) return [];
+
+  const response = await fetch(
+    `${base}/api/recommendations?scanId=${encodeURIComponent(scanId)}`,
+    { headers: { Authorization: `Bearer ${token}` } }
+  );
+  if (response.status === 404) return [];
+  const payload: any = await response.json().catch(() => null);
+  if (!response.ok) return [];
+  return normalizeItems(payload?.alternatives);
 }

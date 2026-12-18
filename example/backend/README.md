@@ -50,6 +50,9 @@ Copy your deployed Vercel URL (e.g. `https://your-backend.vercel.app`) and eithe
 - `POST /api/detailed-report?action=research-start` — Creates a research job for a scan + allergy profile and returns its `jobId`.
 - `GET /api/detailed-report?id=:jobId` — Advances the job one step and returns real-time stage progress, collected evidence, validation and (when finished) the report.
 - `POST /api/detailed-report` — Direct one-shot Gemini report (legacy path used by older clients).
+- `POST /api/recommendations` — Finds alternate products with Firecrawl web search (+ optional Gemini ranking) and stores them per user/scan.
+- `GET /api/recommendations?scanId=:id` — Returns the stored alternate products for a scan.
+- `POST /api/email/send` — Sends a manufacturer email, or an emergency SMS when `channel` is `"sms"` (Twilio).
 
 ## Research pipeline
 

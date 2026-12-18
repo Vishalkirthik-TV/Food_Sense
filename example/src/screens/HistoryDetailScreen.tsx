@@ -37,6 +37,10 @@ import {
   startManufacturerCall,
 } from '../services/manufacturerCallService';
 import { theme } from '../theme/theme';
+import {
+  buildEmergencyMessage,
+  sendEmergencySms,
+} from '../services/emergencyMessageService';
 import type {
   HistoryStackParamList,
   RootStackParamList,
@@ -159,6 +163,7 @@ export default function HistoryDetailScreen({ route, navigation }: Props) {
     manufacturerCalls,
     displayName,
     allergies,
+    emergencyContacts,
     callApiBaseUrl,
     userPhone,
   } = useAppData();
@@ -175,6 +180,10 @@ export default function HistoryDetailScreen({ route, navigation }: Props) {
   const [emailNotFound, setEmailNotFound] = React.useState(false);
   const [callingNow, setCallingNow] = React.useState(false);
   const [sendingEmail, setSendingEmail] = React.useState(false);
+  const [sendingEmergency, setSendingEmergency] = React.useState(false);
+  const [emergencySentTo, setEmergencySentTo] = React.useState<string | null>(
+    null
+  );
   const [selectedCall, setSelectedCall] =
     React.useState<ManufacturerCallRecord | null>(null);
   const [callSummaries, setCallSummaries] = React.useState<
@@ -449,6 +458,93 @@ export default function HistoryDetailScreen({ route, navigation }: Props) {
     }
   };
 
+  const openProfile = () => {
+    const parent = navigation.getParent();
+    if (parent) parent.navigate('Profile' as never);
+  };
+
+  const sendEmergency = async (
+    contactName: string,
+    phone: string,
+    message: string,
+    productName: string
+  ) => {
+    setSendingEmergency(true);
+    try {
+      await sendEmergencySms({
+        apiBaseUrl: callApiBaseUrl,
+        to: phone,
+        message,
+        productName,
+        brand: record.brand,
+      });
+      setEmergencySentTo(contactName);
+      Alert.alert(
+        'Emergency message sent',
+        `A short SMS was sent to ${contactName}.`
+      );
+    } catch (error) {
+      Alert.alert(
+        'Could not send message',
+        error instanceof Error ? error.message : 'Unexpected error'
+      );
+    } finally {
+      setSendingEmergency(false);
+    }
+  };
+
+  const handleSendEmergency = () => {
+    const contact = emergencyContacts[0];
+    if (!contact) {
+      Alert.alert(
+        'Add a trusted contact first',
+        'FoodSense needs an emergency contact in your Profile before it can send an emergency message.',
+        [
+          { text: 'Not now', style: 'cancel' },
+          { text: 'Open Profile', onPress: openProfile },
+        ]
+      );
+      return;
+    }
+
+    const phone = normalizePhoneInput(contact.phone);
+    if (!isValidE164(phone)) {
+      Alert.alert(
+        'Contact number needs a country code',
+        `Update ${contact.name}'s number in Profile (for example +919876543210).`,
+        [
+          { text: 'Cancel', style: 'cancel' },
+          { text: 'Open Profile', onPress: openProfile },
+        ]
+      );
+      return;
+    }
+
+    const productName =
+      record.product ||
+      (record.type === 'ingredients' ? 'the scanned food' : 'the scanned product');
+    const message = buildEmergencyMessage({
+      productName,
+      brand: record.brand,
+      senderName: displayName,
+    });
+
+    Alert.alert(
+      'Send emergency message?',
+      `To ${contact.name} (${phone})\n\n"${message}"`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Send',
+          style: 'destructive',
+          onPress: () => {
+            void sendEmergency(contact.name, phone, message, productName);
+          },
+        },
+      ]
+    );
+  };
+
   return (
     <ScrollView style={styles.container} contentContainerStyle={styles.content}>
       <ConfirmationModal
@@ -546,6 +642,84 @@ export default function HistoryDetailScreen({ route, navigation }: Props) {
           />
         </Surface>
       )}
+
+      {/* Emergency SMS to trusted contact */}
+      <Surface style={styles.card}>
+        <Text style={styles.sectionLabel}>EMERGENCY</Text>
+        <Text style={styles.reportDesc}>
+          Send a short SMS with this product's name to your trusted contact.
+        </Text>
+        {emergencyContacts[0] ? (
+          <View style={styles.emergencyContactRow}>
+            <View style={styles.emergencyContactIcon}>
+              <Ionicons
+                name="person-circle-outline"
+                size={24}
+                color={theme.colors.primary}
+                accessible={false}
+              />
+            </View>
+            <View style={styles.emergencyContactCopy}>
+              <Text style={styles.emergencyContactName}>
+                {emergencyContacts[0].name}
+              </Text>
+              <Text style={styles.emergencyContactPhone} numberOfLines={1}>
+                {emergencyContacts[0].phone} ·{' '}
+                {emergencyContacts[0].relationship}
+              </Text>
+            </View>
+          </View>
+        ) : (
+          <View style={styles.emergencyEmptyRow}>
+            <Ionicons
+              name="alert-circle-outline"
+              size={18}
+              color={theme.colors.tertiary}
+              accessible={false}
+            />
+            <Text style={styles.emergencyEmptyText}>
+              No trusted contact saved. Add one in Profile to enable emergency
+              messages.
+            </Text>
+          </View>
+        )}
+        <TouchableOpacity
+          style={[
+            styles.emergencyButton,
+            sendingEmergency && styles.emergencyButtonDisabled,
+          ]}
+          onPress={handleSendEmergency}
+          disabled={sendingEmergency}
+          activeOpacity={0.85}
+        >
+          {sendingEmergency ? (
+            <ActivityIndicator size="small" color="#FFFFFF" />
+          ) : (
+            <Ionicons
+              name="chatbubble-ellipses"
+              size={18}
+              color="#FFFFFF"
+              accessible={false}
+            />
+          )}
+          <Text style={styles.emergencyButtonText}>
+            {sendingEmergency ? 'Sending...' : 'Send Emergency Message'}
+          </Text>
+        </TouchableOpacity>
+        {!!emergencySentTo && (
+          <View style={styles.emergencySentRow}>
+            <Ionicons
+              name="checkmark-circle"
+              size={14}
+              color={theme.colors.primary}
+              accessible={false}
+            />
+            <Text style={styles.emergencySentText}>
+              Last message sent to {emergencySentTo}
+            </Text>
+          </View>
+        )}
+      </Surface>
 
       {/* Call Company / Manufacturer directly from saved product */}
       <Surface style={styles.card}>
@@ -1048,9 +1222,7 @@ export default function HistoryDetailScreen({ route, navigation }: Props) {
         </Surface>
       )}
 
-      {(record.type === 'barcode' || !!record.product) && (
-        <BarcodeRecommendations key={record.id} record={record} />
-      )}
+      <BarcodeRecommendations key={record.id} record={record} />
 
       <DetailedReportSection key={`report-${record.id}`} record={record} />
 
@@ -1522,6 +1694,75 @@ const styles = StyleSheet.create({
     lineHeight: 19,
     color: theme.colors.onSurfaceVariant,
     marginBottom: 12,
+  },
+  emergencyContactRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    padding: 10,
+    borderRadius: 13,
+    backgroundColor: theme.colors.surfaceVariant,
+    marginBottom: 12,
+  },
+  emergencyContactIcon: {
+    width: 34,
+    height: 34,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: theme.colors.primaryContainer,
+  },
+  emergencyContactCopy: { flex: 1, minWidth: 0 },
+  emergencyContactName: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: theme.colors.onSurface,
+  },
+  emergencyContactPhone: {
+    fontSize: 12,
+    color: theme.colors.onSurfaceVariant,
+    marginTop: 2,
+  },
+  emergencyEmptyRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    padding: 10,
+    borderRadius: 13,
+    backgroundColor: theme.colors.tertiaryContainer,
+    marginBottom: 12,
+  },
+  emergencyEmptyText: {
+    flex: 1,
+    fontSize: 12.5,
+    lineHeight: 18,
+    color: theme.colors.onSurface,
+  },
+  emergencyButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    minHeight: 50,
+    borderRadius: 14,
+    backgroundColor: theme.colors.error,
+  },
+  emergencyButtonDisabled: { opacity: 0.65 },
+  emergencyButtonText: {
+    color: '#FFFFFF',
+    fontSize: 14.5,
+    fontWeight: '800',
+  },
+  emergencySentRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginTop: 10,
+  },
+  emergencySentText: {
+    fontSize: 11.5,
+    fontWeight: '600',
+    color: theme.colors.secondary,
   },
   quickCallRow: {
     flexDirection: 'row',

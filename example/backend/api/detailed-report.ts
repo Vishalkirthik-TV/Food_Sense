@@ -4,6 +4,7 @@ import {
   handleResearchStart,
   handleResearchStatus,
 } from '../lib/research/http';
+import { handleGetReports, handleSaveReport } from '../lib/reports';
 
 type ScanPayload = {
   type?: 'ingredients' | 'barcode';
@@ -246,6 +247,14 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     ? req.query.action[0]
     : req.query.action;
   const jobId = Array.isArray(req.query.id) ? req.query.id[0] : req.query.id;
+
+  // Per-user detailed report storage (authenticated with the app session JWT).
+  if (req.method === 'POST' && action === 'save-report') {
+    return handleSaveReport(req, res);
+  }
+  if (req.method === 'GET' && action === 'reports') {
+    return handleGetReports(req, res);
+  }
 
   // Research pipeline shares this function to stay within Vercel's
   // 12-serverless-function limit on the Hobby plan.

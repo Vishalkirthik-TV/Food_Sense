@@ -105,7 +105,7 @@ const LANGUAGES: LanguageOption[] = [
   { label: 'Turkish', value: 'tr' },
 ];
 
-type ScanMode = 'ingredients' | 'barcode';
+type ScanMode = 'food' | 'ingredients' | 'barcode';
 
 type ProductResult = {
   kind: 'product';
@@ -754,7 +754,11 @@ export default function ScanScreen() {
   });
 
   const outputs =
-    scanMode === 'barcode' ? [barcodeOutput] : [frameOutput, photoOutput];
+    scanMode === 'barcode'
+      ? [barcodeOutput]
+      : scanMode === 'food'
+        ? [photoOutput]
+        : [frameOutput, photoOutput];
 
   // ---- Allergen highlighting in the live text panel ----
   const highlightedWords = useMemo(() => {
@@ -1136,7 +1140,7 @@ export default function ScanScreen() {
 
       {/* Scan mode switch */}
       <View style={[styles.modeSwitch, { top: insets.top + 58 }]}>
-        {(['ingredients', 'barcode'] as ScanMode[]).map((mode) => (
+        {(['food', 'ingredients', 'barcode'] as ScanMode[]).map((mode) => (
           <Pressable
             key={mode}
             style={[
@@ -1146,18 +1150,24 @@ export default function ScanScreen() {
             onPress={() => handleSetScanMode(mode)}
             accessibilityRole="button"
             accessibilityLabel={
-              mode === 'ingredients'
-                ? 'Scan ingredient labels'
-                : 'Scan barcodes'
+              mode === 'food'
+                ? 'Scan prepared food'
+                : mode === 'ingredients'
+                  ? 'Scan ingredient labels'
+                  : 'Scan barcodes'
             }
             accessibilityState={{ selected: scanMode === mode }}
           >
             <View style={styles.modePillContent}>
               <Ionicons
                 name={
-                  mode === 'ingredients' ? 'reader-outline' : 'barcode-outline'
+                  mode === 'food'
+                    ? 'restaurant-outline'
+                    : mode === 'ingredients'
+                      ? 'reader-outline'
+                      : 'barcode-outline'
                 }
-                size={16}
+                size={14}
                 color={
                   scanMode === mode ? '#FFFFFF' : theme.colors.onSurfaceVariant
                 }
@@ -1169,7 +1179,11 @@ export default function ScanScreen() {
                   scanMode === mode && styles.modePillTextActive,
                 ]}
               >
-                {mode === 'ingredients' ? 'Ingredients' : 'Barcode'}
+                {mode === 'food'
+                  ? 'Open Food'
+                  : mode === 'ingredients'
+                    ? 'Ingredients'
+                    : 'Barcode'}
               </Text>
             </View>
           </Pressable>
@@ -1194,8 +1208,8 @@ export default function ScanScreen() {
         />
       </Pressable>
 
-      {/* Capture photo directly inside live camera (Live OCR / Ingredients mode) */}
-      {scanMode === 'ingredients' && !result && (
+      {/* Capture photo directly inside live camera (Open Food / Ingredients) */}
+      {scanMode !== 'barcode' && !result && (
         <Pressable
           style={[
             styles.geminiCaptureButton,
@@ -1219,7 +1233,7 @@ export default function ScanScreen() {
       )}
 
       {/* Captured photo preview thumbnail on bottom-left — tap to run Gemini AI report */}
-      {scanMode === 'ingredients' && !result && capturedPhoto && (
+      {scanMode !== 'barcode' && !result && capturedPhoto && (
         <View
           style={[
             styles.capturePreviewWrap,
@@ -1260,7 +1274,7 @@ export default function ScanScreen() {
           <Surface style={styles.analyzingCard}>
             <ActivityIndicator size="large" color={theme.colors.primary} />
             <Text style={styles.analyzingTitle}>
-              Analyzing product with AI...
+              Analyzing {scanMode === 'food' ? 'food' : 'product'} with AI...
             </Text>
             <Text style={styles.analyzingSub}>
               Checking ingredients, hidden allergens, and label completeness.
@@ -1390,6 +1404,29 @@ export default function ScanScreen() {
             </View>
           )}
         </>
+      )}
+
+      {/* ---------- Open Food mode overlays ---------- */}
+      {scanMode === 'food' && !result && !capturedPhoto && !analyzingPhoto && (
+        <View style={[styles.statusWrap, { bottom: 118 + insets.bottom }]}>
+          <Surface style={styles.statusCard}>
+            <View style={styles.statusIcon}>
+              <Ionicons
+                name="restaurant-outline"
+                size={21}
+                color={theme.colors.brandEmerald}
+                accessible={false}
+              />
+            </View>
+            <View style={styles.statusCopy}>
+              <Text style={styles.statusTitle}>Point at the dish</Text>
+              <Text style={styles.statusSubtitle}>
+                For samosas, noodles and other unpackaged food - capture a
+                photo and AI will estimate the ingredients and allergens.
+              </Text>
+            </View>
+          </Surface>
+        </View>
       )}
 
       {/* ---------- Barcode mode overlays ---------- */}
@@ -2051,31 +2088,32 @@ const styles = StyleSheet.create({
     alignSelf: 'center',
     flexDirection: 'row',
     backgroundColor: 'rgba(255,254,250,0.96)',
-    borderRadius: 18,
-    padding: 5,
-    gap: 4,
+    borderRadius: 16,
+    padding: 4,
+    gap: 3,
+    maxWidth: '94%',
     borderWidth: 1,
     borderColor: 'rgba(0,133,77,0.14)',
     ...theme.shadows.sm,
   },
   modePill: {
-    paddingHorizontal: 16,
-    paddingVertical: 11,
-    borderRadius: 14,
-    minHeight: 44,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    borderRadius: 12,
+    minHeight: 38,
     justifyContent: 'center',
   },
   modePillContent: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
+    gap: 4,
   },
   modePillActive: {
     backgroundColor: theme.colors.primary,
   },
   modePillText: {
     color: theme.colors.onSurfaceVariant,
-    fontSize: 13,
+    fontSize: 11.5,
     fontWeight: '600',
   },
   modePillTextActive: {

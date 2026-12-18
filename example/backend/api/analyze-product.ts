@@ -53,7 +53,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     : [];
 
   const prompt = [
-    `You are a food allergy safety analyst examining a photo of a food product (front label, back label, or ingredients list).`,
+    `You are a food allergy safety analyst examining a photo of a food product label OR a prepared/unpackaged dish (for example a samosa, noodles, curry, or sandwich).`,
     `The user's configured food allergies are: ${userAllergies.length > 0 ? userAllergies.join(', ') : 'none specified (check all major food allergens)'}.`,
     ...(body.ocrTextHint?.trim()
       ? [`Live OCR hint from camera: ${body.ocrTextHint.trim()}`]
@@ -61,16 +61,16 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     ``,
     `Return ONLY valid JSON matching this exact schema:`,
     `{`,
-    `  "productName": "Product name visible on package or 'Unknown Product'",`,
-    `  "brand": "Brand / manufacturer name visible or ''",`,
+    `  "productName": "Product or dish name visible or identifiable, else 'Unknown Product'",`,
+    `  "brand": "Brand / manufacturer / restaurant name visible or ''",`,
     `  "summary": "Concise 2-3 sentence report explaining what is visible, allergen risks, and whether sourcing/ingredients are clear.",`,
     `  "riskLevel": "high" | "medium" | "low" | "unknown",`,
-    `  "ingredients": ["list of readable ingredients"],`,
+    `  "ingredients": ["readable ingredients; for a prepared dish prefix inferred items with 'likely:'"],`,
     `  "detectedAllergens": ["all allergens declared or clearly implied"],`,
     `  "matchingUserAllergens": ["allergens matching the user's configured allergies"],`,
     `  "ambiguousOrHiddenIngredients": ["vague ingredients whose allergen sourcing/process is unclear, e.g. 'natural flavors', 'vegetable oil', 'spices', 'lecithin', 'processing aids'"],`,
     `  "hasSufficientInfo": true | false,`,
-    `  "insufficientInfoReason": "Null if hasSufficientInfo is true; otherwise a clear 1-sentence reason why the user should contact the company."`,
+    `  "insufficientInfoReason": "Null if hasSufficientInfo is true; otherwise a clear 1-sentence reason why the user should contact the company or restaurant."`,
     `}`,
     ``,
     `STRICT RULES for "hasSufficientInfo":`,
@@ -79,7 +79,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     `  2. There is no clear allergen warning / 'Contains' / shared-line statement.`,
     `  3. Any ingredient is ambiguous or could hide allergens from sourcing/processing (e.g. 'natural flavors', 'spices', 'vegetable oil', 'lecithin', 'mono- and diglycerides', 'modified starch') and the label doesn't clarify its source.`,
     `  4. The product cannot be clearly identified.`,
+    `  5. It is a prepared dish and the recipe, cooking oil, flour blend, or shared fryer/kitchen use is not fully known.`,
     `- Set "hasSufficientInfo" to TRUE ONLY when the complete ingredient list AND allergen information are clearly readable with no hidden/ambiguous sourcing gaps.`,
+    `- For a prepared dish, never assume it is safe: infer likely ingredients, name the allergens they commonly carry, and recommend confirming with the restaurant or kitchen.`,
   ].join('\n');
 
   try {
